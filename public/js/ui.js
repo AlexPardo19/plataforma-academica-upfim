@@ -445,3 +445,165 @@ export function initSubjectCombobox(inputEl, getSubjectsFn, onChooseSubject) {
 export function closeAllPopovers() {
   closeActivePopover();
 }
+
+const modalTriggerMap = new Map();
+let activeConfirmResolve = null;
+
+function syncBodyModalLock() {
+  const anyVisible = Array.from(document.querySelectorAll('.modal-backdrop')).some(
+    (el) => !el.classList.contains('hidden')
+  );
+  document.body.classList.toggle('modal-open', anyVisible);
+}
+
+export function openModal(modalId, triggerEl = document.activeElement) {
+  const modal = typeof modalId === 'string' ? document.getElementById(modalId) : modalId;
+  if (!modal) return;
+  closeActivePopover();
+  if (triggerEl && triggerEl instanceof HTMLElement && triggerEl !== document.body) {
+    modalTriggerMap.set(modal.id, triggerEl);
+  }
+  modal.classList.remove('hidden');
+  syncBodyModalLock();
+}
+
+export function closeModal(modalId) {
+  const modal = typeof modalId === 'string' ? document.getElementById(modalId) : modalId;
+  if (!modal) return;
+  closeActivePopover();
+  modal.classList.add('hidden');
+  syncBodyModalLock();
+
+  if (modal.id === 'delete-modal' && activeConfirmResolve) {
+    const resolve = activeConfirmResolve;
+    activeConfirmResolve = null;
+    resolve(false);
+  }
+
+  const prevTrigger = modalTriggerMap.get(modal.id);
+  if (prevTrigger && prevTrigger.isConnected) {
+    modalTriggerMap.delete(modal.id);
+    prevTrigger.focus?.();
+  }
+}
+
+export function bindModalEscapeAndBackdrop() {
+  if (window.__upfimModalBound) return;
+  window.__upfimModalBound = true;
+
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      closeModal(btn.dataset.closeModal);
+    });
+  });
+
+  document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        closeModal(backdrop);
+      }
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || activePopover) return;
+    const openModals = Array.from(document.querySelectorAll('.modal-backdrop:not(.hidden)'));
+    if (openModals.length === 0) return;
+    const topModal = openModals[openModals.length - 1];
+    e.preventDefault();
+    closeModal(topModal);
+  });
+}
+
+/**
+ * Muestra un modal de confirmación reutilizable antes de acciones destructivas.
+ */
+export function confirmAction({
+  title = 'Confirmar acción',
+  message = '¿Deseas continuar con esta operación?',
+  confirmLabel = 'Confirmar',
+  variant = 'danger'
+} = {}) {
+  const modal = document.getElementById('delete-modal');
+  const titleEl = document.getElementById('delete-modal-title');
+  const bodyEl = document.getElementById('delete-modal-body');
+  const confirmBtn = document.getElementById('confirm-delete-btn');
+
+  if (!modal || !confirmBtn || !bodyEl) {
+    return Promise.resolve(true);
+  }
+
+  if (activeConfirmResolve) {
+    activeConfirmResolve(false);
+    activeConfirmResolve = null;
+  }
+
+  if (titleEl) titleEl.textContent = title;
+  bodyEl.textContent = message;
+  confirmBtn.textContent = confirmLabel;
+  confirmBtn.className = `btn ${variant === 'primary' ? 'primary' : 'danger'}`;
+
+  return new Promise((resolve) => {
+    activeConfirmResolve = resolve;
+    const onConfirm = () => {
+      const done = activeConfirmResolve;
+      activeConfirmResolve = null;
+      confirmBtn.removeEventListener('click', onConfirm);
+      closeModal(modal);
+      if (done) done(true);
+    };
+    confirmBtn.onclick = onConfirm;
+    openModal(modal);
+    confirmBtn.focus();
+  });
+}
+
+/**
+ * Añade botón accesible Mostrar/Ocultar contraseña a todos los inputs type="password".
+ */
+export function enhancePasswordInputs(root = document) {
+  root.querySelectorAll('input[type="password"]').forEach((input) => {
+    if (input.dataset.pwEnhanced === '1') return;
+    input.dataset.pwEnhanced = '1';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'ui-password-wrap';
+    input.parentNode.insertBefore(wrap, input);
+    wrap.appendChild(input);
+
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'ui-password-toggle';
+    toggle.setAttribute('aria-label', 'Mostrar contraseña');
+    toggle.title = 'Mostrar u ocultar contraseña';
+    toggle.innerHTML = iconSvg('eye', { size: 15 });
+
+    toggle.addEventListener('click', () => {
+      const hidden = input.type === 'password';
+      input.type = hidden ? 'text' : 'password';
+      toggle.setAttribute('aria-label', hidden ? 'Ocultar contraseña' : 'Mostrar contraseña');
+      toggle.innerHTML = iconSvg(hidden ? 'eyeOff' : 'eye', { size: 15 });
+    });
+
+    wrap.appendChild(toggle);
+  });
+}
+
+/**
+ * Ejecuta una promesa deshabilitando temporalmente el botón disparador para evitar doble envío.
+ */
+export async function withButtonLoading(btn, fn) {
+  if (!btn) return fn();
+  if (btn.dataset.loading === '1') return undefined;
+  btn.dataset.loading = '1';
+  const prevDisabled = btn.disabled;
+  btn.disabled = true;
+  btn.classList.add('is-loading');
+  try {
+    return await fn();
+  } finally {
+    btn.dataset.loading = '0';
+    btn.disabled = prevDisabled;
+    btn.classList.remove('is-loading');
+  }
+}

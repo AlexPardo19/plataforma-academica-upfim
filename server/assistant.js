@@ -74,6 +74,15 @@ function buildPlatformHelpReply(lower) {
     ].join('\n');
   }
 
+  if (/subir|entregar|entrega|archivo|adjunt|calificaci|retroalimentaci|tabl[oó]n|classroom|actividad/.test(lower)) {
+    return [
+      'Para **entregar trabajos, subir archivos y consultar calificaciones**:',
+      '• Entra a la pestaña **Trabajos de clase** en tu tablero principal y selecciona la actividad pendiente.',
+      '• Arrastra o adjunta tus archivos (PDF, Word, Excel, código o imágenes de hasta 8 MB), agrega un enlace o comentario opcional y pulsa **Entregar trabajo**.',
+      '• Si necesitas corregir algo antes de que sea calificado, pulsa **Anular entrega**. Una vez evaluado, verás tu calificación y comentarios en el panel de trabajo y en **Calificaciones**.'
+    ].join('\n');
+  }
+
   if (/docente|profesor|maestro|chat privado|mensaje privado|temporizador|pomodoro|vista diaria|historial/.test(lower)) {
     return [
       'Funciones rápidas de navegación en la plataforma:',
@@ -87,13 +96,10 @@ function buildPlatformHelpReply(lower) {
 }
 
 /**
- * Construye una recomendación estructurada basada en las tareas reales del estudiante (HU-39).
+ * Obtiene en una sola pasada las tareas personales y actividades de Classroom pendientes del estudiante.
  */
-function buildOrganizationPlanReply(db, user, message, timeZone) {
-  const lower = message.toLowerCase();
-  const today = getLocalDateString(timeZone);
-
-  const pendingTasks = db
+function fetchPendingStudentWork(db, user) {
+  const pendingPersonal = db
     .prepare(
       `SELECT id, title, subject_name, due_at, priority
        FROM tasks
@@ -101,6 +107,29 @@ function buildOrganizationPlanReply(db, user, message, timeZone) {
        ORDER BY due_at ASC`
     )
     .all(user.id);
+
+  const pendingClassroom = user.groupId
+    ? db
+        .prepare(
+          `SELECT a.id, a.title, s.name AS subject_name, a.due_at, 'high' AS priority
+           FROM assignments a
+           JOIN subjects s ON s.id = a.subject_id
+           LEFT JOIN submissions sb ON sb.assignment_id = a.id AND sb.student_id = ?
+           WHERE a.group_id = ? AND (sb.status IS NULL OR sb.status IN ('draft', 'returned'))
+           ORDER BY a.due_at ASC`
+        )
+        .all(user.id, user.groupId)
+    : [];
+
+  return [...pendingClassroom, ...pendingPersonal];
+}
+
+/**
+ * Construye una recomendación estructurada basada en las tareas reales del estudiante (HU-39).
+ */
+function buildOrganizationPlanReply(pendingTasks, message, timeZone) {
+  const lower = message.toLowerCase();
+  const today = getLocalDateString(timeZone);
 
   if (pendingTasks.length === 0) {
     return [
@@ -238,17 +267,12 @@ export async function generateAssistantReply(db, user, message, timeZone = DEFAU
     return helpReply;
   }
 
-  // 3. Respuesta opcional vía API si está configurada GEMINI_API_KEY
-  const pendingTasks = db
-    .prepare(
-      'SELECT title, subject_name, due_at, priority FROM tasks WHERE user_id = ? AND completed = 0 ORDER BY due_at ASC'
-    )
-    .all(user.id);
+  // 3. Consultar pendientes una única vez y responder vía Gemini opcional o motor contextual local (HU-39)
+  const pendingTasks = fetchPendingStudentWork(db, user);
   const aiReply = await tryOptionalGemini(clean, pendingTasks);
   if (aiReply) {
     return aiReply;
   }
 
-  // 4. Planificador contextual local sobre tareas reales del estudiante (HU-39)
-  return buildOrganizationPlanReply(db, user, clean, timeZone);
+  return buildOrganizationPlanReply(pendingTasks, clean, timeZone);
 }

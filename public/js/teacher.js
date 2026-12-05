@@ -1,11 +1,27 @@
 import { apiFetch, escapeHtml, sanitizeHexColor } from './api.js';
 import { openChatModal } from './chat.js';
+import {
+  loadTeacherAssignments,
+  loadTeacherGradebook,
+  loadTeacherStream,
+  setActiveTeacherClassroomTab
+} from './classroom.js';
 import { iconSvg } from './icons.js';
-import { closeAllPopovers, enhanceAllSelects, enhanceColorPicker } from './ui.js';
+import { showToast } from './notifications.js';
+import {
+  closeAllPopovers,
+  confirmAction,
+  enhanceAllSelects,
+  enhanceColorPicker,
+  withButtonLoading
+} from './ui.js';
 
 const DAY_NAMES = ['', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'];
 const PRIO_LABEL = { high: 'Alta', medium: 'Media', low: 'Baja' };
 
+const assignmentsPanel = document.getElementById('teacher-assignments-tab');
+const streamPanel = document.getElementById('teacher-stream-tab');
+const gradebookPanel = document.getElementById('teacher-gradebook-tab');
 const groupsPanel = document.getElementById('teacher-groups-tab');
 const subjectsPanel = document.getElementById('teacher-subjects-tab');
 const schedulePanel = document.getElementById('teacher-schedule-tab');
@@ -179,9 +195,14 @@ async function loadSubjects() {
             const safeColor = sanitizeHexColor(s.color);
             return `
           <article class="card" style="padding:15px; border-top:3px solid ${safeColor}">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
               <span class="chip-mini">${escapeHtml(s.code)}</span>
-              <strong style="font-size:0.84rem;">Grupo ${escapeHtml(s.groupName)}</strong>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <strong style="font-size:0.84rem;">Grupo ${escapeHtml(s.groupName)}</strong>
+                <button type="button" class="mini-action del" data-del-subject="${s.id}" data-sub-label="${escapeHtml(s.name)}" title="Eliminar asignatura">
+                  ${iconSvg('trash', { size: 12 })}
+                </button>
+              </div>
             </div>
             <h4 style="margin:10px 0 4px; font-size:0.95rem;">${escapeHtml(s.name)}</h4>
             <div class="small-text muted">${Number(s.enrolledCount)} alumnos inscritos · ${Number(s.weeklyHours)} hrs/semana</div>
@@ -211,27 +232,52 @@ async function loadSubjects() {
   enhanceAllSelects(subjectsPanel);
   enhanceColorPicker(document.getElementById('sub-color'));
 
-  document.getElementById('teacher-add-subject-form').addEventListener('submit', async (e) => {
+  subjectsPanel.querySelectorAll('[data-del-subject]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const subjectId = Number(btn.dataset.delSubject);
+      const label = btn.dataset.subLabel || 'esta asignatura';
+      const ok = await confirmAction({
+        title: 'Eliminar asignatura',
+        message: `¿Deseas eliminar "${label}"? También se eliminarán sus bloques de horario, actividades y avisos vinculados.`,
+        confirmLabel: 'Eliminar asignatura',
+        variant: 'danger'
+      });
+      if (!ok) return;
+      try {
+        await apiFetch(`/api/teacher/subjects/${subjectId}`, { method: 'DELETE' });
+        showToast({ title: 'Asignatura eliminada', body: `"${label}" fue removida.`, variant: 'info', autoCloseMs: 4500 });
+        await loadSubjects();
+      } catch (err) {
+        showToast({ title: 'Error al eliminar asignatura', body: err.message, variant: 'danger', autoCloseMs: 6000 });
+      }
+    });
+  });
+
+  const addSubjectForm = document.getElementById('teacher-add-subject-form');
+  addSubjectForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const alertBox = document.getElementById('teacher-subject-alert');
     alertBox.classList.add('hidden');
-    try {
-      await apiFetch('/api/teacher/subjects', {
-        method: 'POST',
-        body: {
-          code: document.getElementById('sub-code').value,
-          name: document.getElementById('sub-name').value,
-          groupId: Number(document.getElementById('sub-group').value),
-          weeklyHours: Number(document.getElementById('sub-hours').value),
-          color: sanitizeHexColor(document.getElementById('sub-color').value, '#0d9488')
-        }
-      });
-      closeAllPopovers();
-      await loadSubjects();
-    } catch (err) {
-      alertBox.textContent = err.message;
-      alertBox.classList.remove('hidden');
-    }
+    const submitBtn = addSubjectForm.querySelector('button[type="submit"]');
+    await withButtonLoading(submitBtn, async () => {
+      try {
+        await apiFetch('/api/teacher/subjects', {
+          method: 'POST',
+          body: {
+            code: document.getElementById('sub-code').value,
+            name: document.getElementById('sub-name').value,
+            groupId: Number(document.getElementById('sub-group').value),
+            weeklyHours: Number(document.getElementById('sub-hours').value),
+            color: sanitizeHexColor(document.getElementById('sub-color').value, '#0d9488')
+          }
+        });
+        closeAllPopovers();
+        await loadSubjects();
+      } catch (err) {
+        alertBox.textContent = err.message;
+        alertBox.classList.remove('hidden');
+      }
+    });
   });
 }
 
@@ -259,7 +305,12 @@ async function loadSchedule() {
                         const safeColor = sanitizeHexColor(b.subjectColor);
                         return `
                   <div class="schedule-block" style="border-left-color:${safeColor}" data-toggle-block="${b.id}">
-                    <div class="small-text muted">${escapeHtml(b.startTime)} – ${escapeHtml(b.endTime)}</div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                      <div class="small-text muted">${escapeHtml(b.startTime)} – ${escapeHtml(b.endTime)}</div>
+                      <button type="button" class="mini-action del" data-del-schedule="${b.id}" title="Eliminar bloque horario">
+                        ${iconSvg('x', { size: 11 })}
+                      </button>
+                    </div>
                     <strong style="font-size:0.86rem; display:block; margin:2px 0;">${escapeHtml(b.subjectName)}</strong>
                     <div class="small-text muted">${escapeHtml(b.subjectCode)} · Grupo ${escapeHtml(b.groupName)}</div>
                     <div class="schedule-extra hidden" id="sch-extra-${b.id}">
@@ -305,39 +356,80 @@ async function loadSchedule() {
   enhanceAllSelects(schedulePanel);
 
   schedulePanel.querySelectorAll('[data-toggle-block]').forEach((card) => {
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('[data-del-schedule]')) return;
       const id = card.dataset.toggleBlock;
       document.getElementById(`sch-extra-${id}`)?.classList.toggle('hidden');
     });
   });
 
-  document.getElementById('teacher-add-schedule-form').addEventListener('submit', async (e) => {
+  schedulePanel.querySelectorAll('[data-del-schedule]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const schId = Number(btn.dataset.delSchedule);
+      const ok = await confirmAction({
+        title: 'Eliminar bloque de horario',
+        message: '¿Deseas eliminar este bloque de horario cuatrimestral?',
+        confirmLabel: 'Eliminar bloque',
+        variant: 'danger'
+      });
+      if (!ok) return;
+      try {
+        await apiFetch(`/api/teacher/schedule/${schId}`, { method: 'DELETE' });
+        await loadSchedule();
+      } catch (err) {
+        showToast({ title: 'Error al eliminar bloque', body: err.message, variant: 'danger', autoCloseMs: 6000 });
+      }
+    });
+  });
+
+  const addSchForm = document.getElementById('teacher-add-schedule-form');
+  addSchForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const alertBox = document.getElementById('teacher-schedule-alert');
     alertBox.classList.add('hidden');
-    try {
-      await apiFetch('/api/teacher/schedule', {
-        method: 'POST',
-        body: {
-          subjectId: Number(document.getElementById('sch-subject').value),
-          dayOfWeek: Number(document.getElementById('sch-day').value),
-          startTime: document.getElementById('sch-start').value,
-          endTime: document.getElementById('sch-end').value,
-          classroom: document.getElementById('sch-room').value,
-          building: document.getElementById('sch-building').value
-        }
-      });
-      closeAllPopovers();
-      await loadSchedule();
-    } catch (err) {
-      alertBox.textContent = err.message;
-      alertBox.classList.remove('hidden');
-    }
+    const submitBtn = addSchForm.querySelector('button[type="submit"]');
+    await withButtonLoading(submitBtn, async () => {
+      try {
+        await apiFetch('/api/teacher/schedule', {
+          method: 'POST',
+          body: {
+            subjectId: Number(document.getElementById('sch-subject').value),
+            dayOfWeek: Number(document.getElementById('sch-day').value),
+            startTime: document.getElementById('sch-start').value,
+            endTime: document.getElementById('sch-end').value,
+            classroom: document.getElementById('sch-room').value,
+            building: document.getElementById('sch-building').value
+          }
+        });
+        closeAllPopovers();
+        await loadSchedule();
+      } catch (err) {
+        alertBox.textContent = err.message;
+        alertBox.classList.remove('hidden');
+      }
+    });
   });
 }
 
+function activateTeacherTab(target) {
+  document.querySelectorAll('[data-teacher-tab]').forEach((b) => {
+    const isActive = b.dataset.teacherTab === target;
+    b.classList.toggle('active', isActive);
+    b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+  });
+  assignmentsPanel.classList.toggle('hidden', target !== 'assignments');
+  streamPanel.classList.toggle('hidden', target !== 'stream');
+  gradebookPanel.classList.toggle('hidden', target !== 'gradebook');
+  groupsPanel.classList.toggle('hidden', target !== 'groups');
+  subjectsPanel.classList.toggle('hidden', target !== 'subjects');
+  schedulePanel.classList.toggle('hidden', target !== 'schedule');
+  setActiveTeacherClassroomTab(target);
+}
+
 export async function loadTeacherPortal() {
-  await loadGroupsAndStudents();
+  activateTeacherTab('assignments');
+  await loadTeacherAssignments();
 }
 
 export function initTeacherHandlers() {
@@ -345,16 +437,19 @@ export function initTeacherHandlers() {
   tabBtns.forEach((btn) => {
     btn.addEventListener('click', async () => {
       closeAllPopovers();
-      tabBtns.forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
       const target = btn.dataset.teacherTab;
-      groupsPanel.classList.toggle('hidden', target !== 'groups');
-      subjectsPanel.classList.toggle('hidden', target !== 'subjects');
-      schedulePanel.classList.toggle('hidden', target !== 'schedule');
+      activateTeacherTab(target);
 
-      if (target === 'groups') await loadGroupsAndStudents();
-      if (target === 'subjects') await loadSubjects();
-      if (target === 'schedule') await loadSchedule();
+      try {
+        if (target === 'assignments') await loadTeacherAssignments();
+        if (target === 'stream') await loadTeacherStream();
+        if (target === 'gradebook') await loadTeacherGradebook();
+        if (target === 'groups') await loadGroupsAndStudents();
+        if (target === 'subjects') await loadSubjects();
+        if (target === 'schedule') await loadSchedule();
+      } catch (err) {
+        showToast({ title: 'Error al cargar módulo', body: err.message, variant: 'danger', autoCloseMs: 6000 });
+      }
     });
   });
 }

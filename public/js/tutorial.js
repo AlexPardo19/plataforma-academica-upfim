@@ -1,44 +1,45 @@
 import { apiFetch } from './api.js';
 import { iconSvg } from './icons.js';
+import { closeModal, openModal } from './ui.js';
 
 const STUDENT_STEPS = [
   {
-    icon: 'calendar',
-    title: 'Agenda semanal y diaria',
-    desc: 'Organiza tus entregas de Lunes a Domingo con etiquetas por asignatura, prioridad y notas detalladas. Utiliza los selectores superiores o el buscador para filtrar al instante.'
+    icon: 'fileText',
+    title: 'Trabajos de clase y entregas',
+    desc: 'Consulta las actividades publicadas por tus docentes, descarga guías adjuntas, sube tus archivos o enlaces de entrega, recibe calificaciones con retroalimentación y conversa mediante comentarios privados.'
   },
   {
-    icon: 'flame',
-    title: 'Racha de cumplimiento y estilos',
-    desc: 'Ingresa cada día para sumar constancia y completa entregas antes de su fecha límite para obtener puntos. Pulsa el indicador de racha en la barra superior para personalizar su diseño.'
+    icon: 'megaphone',
+    title: 'Tablón de avisos y calificaciones',
+    desc: 'Revisa comunicados fijados por asignatura en el Tablón de avisos y consulta tu promedio acumulado junto con las observaciones de evaluación en la pestaña Calificaciones.'
+  },
+  {
+    icon: 'calendar',
+    title: 'Agenda personal y Pomodoro',
+    desc: 'Organiza tus pendientes propios en vista semanal, diaria o historial, usa el reloj Pomodoro integrado y gana puntos de racha por entregar puntualmente.'
   },
   {
     icon: 'sparkles',
-    title: 'Asistente académico',
-    desc: 'Abre el botón inferior derecho para solicitar planes de estudio sobre tus entregas pendientes o ayuda de navegación. Está enfocado en tu organización, sin resolver tareas escolares.'
-  },
-  {
-    icon: 'message',
-    title: 'Recordatorios y mensajes directos',
-    desc: 'Recibirás avisos internos cuando una actividad esté próxima a vencer (con opción de posponer 1 hora) y podrás conversar por texto plano con tus docentes.'
+    title: 'Asistente académico y mensajes',
+    desc: 'Usa el asistente inferior para planear tus bloques de estudio sobre tareas y entregas reales, o escribe por texto plano a tus docentes desde Mensajes.'
   }
 ];
 
 const TEACHER_STEPS = [
   {
+    icon: 'fileText',
+    title: 'Publicar actividades y calificar entregas',
+    desc: 'Crea trabajos de clase con fecha límite, puntaje máximo y material adjunto. Selecciona cada alumno para descargar su entrega, asignar calificación, devolver trabajos y dejar comentarios.'
+  },
+  {
+    icon: 'megaphone',
+    title: 'Tablón y libro de calificaciones',
+    desc: 'Publica avisos con archivos para tus grupos, consulta la matriz completa de evaluaciones por grupo en Calificaciones y exporta el concentrado en formato CSV.'
+  },
+  {
     icon: 'users',
-    title: 'Supervisión por grupo',
-    desc: 'Selecciona tus grupos asignados para visualizar el porcentaje general de cumplimiento y consultar el expediente de actividades registradas por cada estudiante.'
-  },
-  {
-    icon: 'book',
-    title: 'Asignaturas y horario cuatrimestral',
-    desc: 'Consulta tus materias, carga horaria y el cuadrante semanal de Lunes a Viernes. Haz clic en cualquier bloque horario para ver el aula y edificio asignado.'
-  },
-  {
-    icon: 'message',
-    title: 'Mensajes privados con estudiantes',
-    desc: 'Desde el listado de alumnos o el botón Mensajes de la barra superior puedes iniciar conversaciones privadas por texto plano en tiempo real.'
+    title: 'Seguimiento de grupos, materias y horario',
+    desc: 'Consulta el avance de tus alumnos, administra tus asignaturas y revisa tu horario cuatrimestral de Lunes a Viernes, además de atender dudas por chat privado.'
   }
 ];
 
@@ -66,7 +67,7 @@ function renderStep() {
 }
 
 async function closeTutorial(markCompleted = true) {
-  modal.classList.add('hidden');
+  closeModal(modal);
   if (markCompleted) {
     try {
       await apiFetch('/api/profile/tutorial', { method: 'POST', body: { completed: true } });
@@ -80,7 +81,7 @@ export function openTutorial(role = 'student') {
   activeSteps = role === 'teacher' ? TEACHER_STEPS : STUDENT_STEPS;
   currentStep = 0;
   renderStep();
-  modal.classList.remove('hidden');
+  openModal(modal);
 }
 
 export function initTutorialHandlers() {

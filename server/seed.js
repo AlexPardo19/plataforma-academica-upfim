@@ -1,10 +1,15 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ASSISTANT_WELCOME } from './assistant.js';
 import { hashPassword } from './auth.js';
 import {
   addCalendarDays,
   appendAuditLog,
   DEFAULT_TIMEZONE,
   getLocalDateString,
-  getLocalDateTimeString
+  getLocalDateTimeString,
+  withTransaction
 } from './db.js';
 
 /**
@@ -305,11 +310,7 @@ export function seedDatabaseIfEmpty(db, timeZone = DEFAULT_TIMEZONE) {
   db.prepare(
     `INSERT INTO assistant_messages (user_id, sender, content, created_at)
      VALUES (?, 'assistant', ?, ?)`
-  ).run(
-    student1Id,
-    '¡Hola! Soy tu Asistente Académico Inteligente. Puedo ayudarte a organizar tus tareas por prioridad, explicarte cómo usar los filtros, rachas o el portal, y planear tus bloques de estudio. (Nota: no resuelvo ejercicios ni contenidos de tus materias).',
-    nowIso
-  );
+  ).run(student1Id, ASSISTANT_WELCOME, nowIso);
 
   appendAuditLog(db, {
     userId: null,
@@ -317,5 +318,290 @@ export function seedDatabaseIfEmpty(db, timeZone = DEFAULT_TIMEZONE) {
     severity: 'info',
     ipAddress: '127.0.0.1',
     details: { groups: 2, users: 4, encryptedPrivateMessages: true }
+  });
+}
+
+function writeSeedAttachment(
+  db,
+  { uploaderId, parentType, parentId, originalName, mimeType, textBody, createdAt }
+) {
+  if (!db.uploadsDir) return;
+  const buf = Buffer.from(textBody, 'utf8');
+  const ext = path.extname(originalName).toLowerCase() || '.txt';
+  const storedName = `${crypto.randomBytes(20).toString('hex')}${ext}`;
+  const fullPath = path.join(db.uploadsDir, storedName);
+  fs.writeFileSync(fullPath, buf, { mode: 0o600 });
+  try {
+    fs.chmodSync(fullPath, 0o600);
+  } catch {
+    // Ignorado
+  }
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  db.prepare(
+    `INSERT INTO classroom_attachments (
+       uploader_id, parent_type, parent_id, original_name, stored_name, mime_type, size_bytes, sha256_hash, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(uploaderId, parentType, parentId, originalName, storedName, mimeType, buf.length, sha256, createdAt);
+}
+
+/**
+ * Inserta anuncios, actividades, entregas de ejemplo, calificaciones y archivos reales del módulo Classroom
+ * únicamente cuando la tabla assignments está vacía.
+ */
+export function seedClassroomIfEmpty(db, timeZone = DEFAULT_TIMEZONE) {
+  const existing = db.prepare('SELECT COUNT(*) AS count FROM assignments').get();
+  if (existing.count > 0) return;
+
+  const teacher = db.prepare("SELECT id FROM users WHERE role = 'teacher' ORDER BY id ASC LIMIT 1").get();
+  const g7 = db.prepare("SELECT id FROM groups WHERE name = '7TIDG2'").get();
+  const g4 = db.prepare("SELECT id FROM groups WHERE name = '4° B'").get();
+  const student1 = db.prepare("SELECT id FROM users WHERE email = 'estudiante@upfim.edu.mx'").get();
+  const student2 = db.prepare("SELECT id FROM users WHERE email = 'ivonne.andrade@upfim.edu.mx'").get();
+
+  if (!teacher || !g7) return;
+
+  const subForm = db
+    .prepare("SELECT id FROM subjects WHERE code = 'TI-701' AND group_id = ?")
+    .get(g7.id);
+  const subIng = db
+    .prepare("SELECT id FROM subjects WHERE code = 'TI-702' AND group_id = ?")
+    .get(g7.id);
+  const subWeb = db
+    .prepare("SELECT id FROM subjects WHERE code = 'TI-704' AND group_id = ?")
+    .get(g7.id);
+  const subMath = g4
+    ? db.prepare("SELECT id FROM subjects WHERE code = 'TI-401' AND group_id = ?").get(g4.id)
+    : null;
+
+  if (!subForm || !subIng || !subWeb) return;
+
+  const now = new Date();
+  const todayStr = getLocalDateString(timeZone, now);
+  const yesterdayStr = addCalendarDays(todayStr, -1);
+  const tomorrowStr = addCalendarDays(todayStr, 1);
+  const inTwoDaysStr = addCalendarDays(todayStr, 2);
+  const inThreeDaysStr = addCalendarDays(todayStr, 3);
+  const twoDaysAgoStr = addCalendarDays(todayStr, -2);
+  const nowIso = now.toISOString();
+
+  withTransaction(db, () => {
+    // 1. Anuncios del tablón (2 anuncios para 7TIDG2)
+    const ann1Id = Number(
+      db
+        .prepare(
+          `INSERT INTO announcements (subject_id, group_id, teacher_id, title, content, pinned, created_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?)`
+        )
+        .run(
+          subForm.id,
+          g7.id,
+          teacher.id,
+          'Lineamientos de entrega y rúbrica de proyectos (Cuatrimestre 2026)',
+          'Bienvenidos al módulo de entregas. Cada trabajo debe incluir portada, desarrollo técnico y conclusiones en archivo PDF, documento de texto o código fuente comprimido. Recuerden respetar las fechas límite para obtener puntos de constancia.',
+          nowIso
+        ).lastInsertRowid
+    );
+
+    writeSeedAttachment(db, {
+      uploaderId: teacher.id,
+      parentType: 'announcement',
+      parentId: ann1Id,
+      originalName: 'guia_entregables_upfim.txt',
+      mimeType: 'text/plain',
+      textBody:
+        'GUIA DE ENTREGABLES UPFIM - 7TIDG2\n\n1. Portada institucional\n2. Objetivo y alcance del entregable\n3. Desarrollo tecnico con evidencia\n4. Conclusiones y referencias\n',
+      createdAt: nowIso
+    });
+
+    if (student1) {
+      db.prepare(
+        `INSERT INTO announcement_comments (announcement_id, author_id, content, created_at)
+         VALUES (?, ?, ?, ?)`
+      ).run(
+        ann1Id,
+        student1.id,
+        'Enterada ingeniero, ya revisamos los lineamientos con el equipo.',
+        nowIso
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO announcements (subject_id, group_id, teacher_id, title, content, pinned, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?)`
+    ).run(
+      subIng.id,
+      g7.id,
+      teacher.id,
+      'Revisión de criterios de aceptación y pruebas de integración',
+      'Ya se encuentran habilitadas las evaluaciones del primer entregable. Pueden revisar su retroalimentación individual en Trabajos de clase o dejar comentarios en su entrega si requieren aclaración.',
+      nowIso
+    );
+
+    // 2. Actividades de clase (3 para 7TIDG2, 1 para 4° B)
+    const insertAssignment = db.prepare(`
+      INSERT INTO assignments (
+        subject_id, group_id, teacher_id, title, instructions, topic,
+        due_at, max_score, allow_late, reference_url, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const a1Id = Number(
+      insertAssignment.run(
+        subForm.id,
+        g7.id,
+        teacher.id,
+        'Matriz RACI y Red PERT/CPM del Proyecto',
+        'Elabora la matriz de responsabilidades A/R/C/I por módulo del sistema y calcula la ruta crítica con holguras para las actividades A–E. Adjunta tu archivo de respaldo y un breve comentario resumen.',
+        'Unidad 2 · Planeación',
+        `${inTwoDaysStr}T23:59`,
+        100,
+        1,
+        '',
+        nowIso,
+        nowIso
+      ).lastInsertRowid
+    );
+
+    writeSeedAttachment(db, {
+      uploaderId: teacher.id,
+      parentType: 'assignment',
+      parentId: a1Id,
+      originalName: 'plantilla_matriz_raci.txt',
+      mimeType: 'text/plain',
+      textBody:
+        'PLANTILLA MATRIZ RACI Y PERT/CPM\n\nModulo | Responsable (R) | Aprobador (A) | Consultado (C) | Informado (I)\nAutenticacion | ...\nAgenda y Tareas | ...\nClassroom y Entregas | ...\n',
+      createdAt: nowIso
+    });
+
+    if (student2) {
+      const subIvonneId = Number(
+        db
+          .prepare(
+            `INSERT INTO submissions (
+               assignment_id, student_id, status, student_comment, link_url,
+               is_late, submitted_at, score, teacher_feedback, graded_at, graded_by, points_awarded, updated_at
+             ) VALUES (?, ?, 'submitted', ?, '', 0, ?, NULL, '', NULL, NULL, 30, ?)`
+          )
+          .run(
+            a1Id,
+            student2.id,
+            'Adjunto la matriz RACI completa y la tabla de tiempos optimista, probable y pesimista.',
+            `${todayStr}T10:15`,
+            nowIso
+          ).lastInsertRowid
+      );
+
+      writeSeedAttachment(db, {
+        uploaderId: student2.id,
+        parentType: 'submission',
+        parentId: subIvonneId,
+        originalName: 'entrega_raci_ivonne.txt',
+        mimeType: 'text/plain',
+        textBody:
+          'ENTREGA MATRIZ RACI - IVONNE ANDRADE\n\nRuta critica identificada: A -> B -> C -> E (52 dias).\nMatriz RACI validada por todo el equipo 7TIDG2.\n',
+        createdAt: nowIso
+      });
+    }
+
+    const a2Id = Number(
+      insertAssignment.run(
+        subIng.id,
+        g7.id,
+        teacher.id,
+        'Especificación de Historias de Usuario y Criterios de Aceptación',
+        'Sube el documento con las historias de usuario priorizadas, criterios de aceptación en formato Dado / Cuando / Entonces y trazabilidad hacia los casos de prueba.',
+        'Unidad 1 · Requisitos',
+        `${twoDaysAgoStr}T23:59`,
+        100,
+        1,
+        '',
+        nowIso,
+        nowIso
+      ).lastInsertRowid
+    );
+
+    if (student1) {
+      const subHeidyId = Number(
+        db
+          .prepare(
+            `INSERT INTO submissions (
+               assignment_id, student_id, status, student_comment, link_url,
+               is_late, submitted_at, score, teacher_feedback, graded_at, graded_by, points_awarded, updated_at
+             ) VALUES (?, ?, 'graded', ?, '', 0, ?, 96, ?, ?, ?, 30, ?)`
+          )
+          .run(
+            a2Id,
+            student1.id,
+            'Entrego la especificación completa con las 50 historias de usuario y matriz de pruebas.',
+            `${twoDaysAgoStr}T19:40`,
+            'Excelente desglose de criterios Dado/Cuando/Entonces y trazabilidad completa con los módulos del sistema.',
+            `${yesterdayStr}T11:20`,
+            teacher.id,
+            nowIso
+          ).lastInsertRowid
+      );
+
+      writeSeedAttachment(db, {
+        uploaderId: student1.id,
+        parentType: 'submission',
+        parentId: subHeidyId,
+        originalName: 'historias_usuario_heidy.md',
+        mimeType: 'text/markdown',
+        textBody:
+          '# Especificación de Historias de Usuario - 7TIDG2\n\n- HU-01 a HU-10: Autenticación y perfil.\n- HU-11 a HU-28: Agenda, filtros y alertas.\n- HU-29 a HU-50: Gamificación, asistente y portal docente.\n',
+        createdAt: nowIso
+      });
+
+      db.prepare(
+        `INSERT INTO submission_comments (assignment_id, student_id, author_id, content, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        a2Id,
+        student1.id,
+        teacher.id,
+        'Buen trabajo Heidy, puedes tomar esta misma estructura para la siguiente iteración.',
+        nowIso
+      );
+    }
+
+    insertAssignment.run(
+      subWeb.id,
+      g7.id,
+      teacher.id,
+      'Implementación de API REST Segura',
+      'Sube tu colección de endpoints protegidos por rol junto con la evidencia de pruebas automatizadas y validación de entrada.',
+      'Unidad 2 · Servicios Web',
+      `${tomorrowStr}T23:59`,
+      100,
+      1,
+      '',
+      nowIso,
+      nowIso
+    );
+
+    if (g4 && subMath) {
+      insertAssignment.run(
+        subMath.id,
+        g4.id,
+        teacher.id,
+        'Serie de Sistemas Lineales',
+        'Resuelve los ejercicios 1 al 10 por eliminación gaussiana y adjunta el procedimiento escaneado o en PDF.',
+        'Unidad 1 · Álgebra Lineal',
+        `${inThreeDaysStr}T23:59`,
+        100,
+        1,
+        '',
+        nowIso,
+        nowIso
+      );
+    }
+
+    appendAuditLog(db, {
+      userId: null,
+      action: 'CLASSROOM_SEED_INITIALIZED',
+      severity: 'info',
+      ipAddress: '127.0.0.1',
+      details: { announcements: 2, assignments: g4 && subMath ? 4 : 3 }
+    });
   });
 }

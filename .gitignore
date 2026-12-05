@@ -4,5 +4,6 @@ data/*.sqlite-wal
 data/*.sqlite-shm
 data/.master.key
 data/backups/
+data/uploads/
 .DS_Store
 .env

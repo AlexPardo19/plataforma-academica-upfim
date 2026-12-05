@@ -66,7 +66,8 @@ export function createSseHub() {
   function emitToUser(userId, eventName, payload) {
     const userClients = clientsByUser.get(userId);
     if (!userClients || userClients.size === 0) return;
-    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    const safeEvent = String(eventName || 'message').replace(/[^a-zA-Z0-9_.-]/g, '') || 'message';
+    const frame = `event: ${safeEvent}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const res of userClients) {
       try {
         res.write(frame);

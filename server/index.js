@@ -11,6 +11,7 @@ import {
   getLocalDateString,
   getLocalDateTimeString,
   normalizeTimeZone,
+  removeDiskAttachmentSafe,
   withTransaction
 } from './db.js';
 import {
@@ -37,7 +38,8 @@ import {
   verifyPassword,
   verifyTeacherAccessCode
 } from './auth.js';
-import { seedDatabaseIfEmpty } from './seed.js';
+import { seedClassroomIfEmpty, seedDatabaseIfEmpty } from './seed.js';
+import { handleClassroomApi } from './classroom.js';
 import {
   calculateTaskCompletionPoints,
   evaluateDailyStreak,
@@ -125,7 +127,7 @@ async function parseJsonBody(req, maxBytes = 262_144) {
   }
 }
 
-function getTokenFromRequest(req, urlObj, { allowQueryToken = false } = {}) {
+function getTokenFromRequest(req) {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
     return { token: authHeader.slice(7).trim(), source: 'bearer' };
@@ -134,27 +136,40 @@ function getTokenFromRequest(req, urlObj, { allowQueryToken = false } = {}) {
   if (cookies[SESSION_COOKIE_NAME]) {
     return { token: cookies[SESSION_COOKIE_NAME], source: 'cookie' };
   }
-  if (allowQueryToken) {
-    const queryToken = urlObj.searchParams.get('token') || '';
-    if (queryToken) return { token: queryToken, source: 'query' };
-  }
   return { token: '', source: 'none' };
 }
 
 function verifySameOriginForCookieMutation(req, method, authSource) {
   if (authSource !== 'cookie') return true;
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin') {
+    return false;
+  }
+
+  const host = String(req.headers.host || '').trim();
+  if (!host) return false;
+
   const origin = req.headers.origin;
-  const host = req.headers.host;
-  if (origin && host) {
+  if (origin) {
     try {
-      const originHost = new URL(origin).host;
-      if (originHost !== host) return false;
+      return new URL(origin).host === host;
     } catch {
       return false;
     }
   }
-  return true;
+
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      return new URL(referer).host === host;
+    } catch {
+      return false;
+    }
+  }
+
+  return fetchSite === 'same-origin';
 }
 
 function getClientTimeZone(req) {
@@ -197,22 +212,50 @@ function teacherTeachesGroup(db, teacherId, groupId) {
   return Boolean(row);
 }
 
+function streamStaticTarget(target, contentType, res) {
+  const stream = fs.createReadStream(target);
+  stream.on('open', () => {
+    res.writeHead(200, {
+      ...getSecurityHeaders(),
+      'Content-Type': contentType
+    });
+    stream.pipe(res);
+  });
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(500, getSecurityHeaders());
+    }
+    res.end('Internal Server Error');
+  });
+}
+
 function serveStaticFile(reqPath, res) {
-  if (reqPath === '/ishikawa' || reqPath === '/ishikawa.svg') {
-    const docFile = reqPath === '/ishikawa.svg' ? 'diagrama-ishikawa.svg' : 'diagrama-ishikawa.html';
+  let decodedPath = reqPath;
+  try {
+    decodedPath = decodeURIComponent(reqPath);
+  } catch {
+    res.writeHead(400, getSecurityHeaders());
+    res.end('Bad Request');
+    return;
+  }
+
+  if (decodedPath.includes('\0')) {
+    res.writeHead(400, getSecurityHeaders());
+    res.end('Bad Request');
+    return;
+  }
+
+  if (decodedPath === '/ishikawa' || decodedPath === '/ishikawa.svg') {
+    const docFile = decodedPath === '/ishikawa.svg' ? 'diagrama-ishikawa.svg' : 'diagrama-ishikawa.html';
     const docTarget = path.join(DOCS_DIR, docFile);
     if (fs.existsSync(docTarget)) {
       const ext = path.extname(docTarget).toLowerCase();
-      res.writeHead(200, {
-        ...getSecurityHeaders(),
-        'Content-Type': MIME_TYPES[ext] || 'text/html; charset=utf-8'
-      });
-      fs.createReadStream(docTarget).pipe(res);
+      streamStaticTarget(docTarget, MIME_TYPES[ext] || 'text/html; charset=utf-8', res);
       return;
     }
   }
 
-  const cleanRel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+  const cleanRel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
   const resolved = path.resolve(PUBLIC_DIR, cleanRel);
   if (!resolved.startsWith(PUBLIC_DIR + path.sep) && resolved !== path.join(PUBLIC_DIR, 'index.html')) {
     res.writeHead(403, getSecurityHeaders());
@@ -239,11 +282,7 @@ function serveStaticFile(reqPath, res) {
 
   const ext = path.extname(target).toLowerCase();
   const mime = MIME_TYPES[ext] || 'application/octet-stream';
-  res.writeHead(200, {
-    ...getSecurityHeaders(),
-    'Content-Type': mime
-  });
-  fs.createReadStream(target).pipe(res);
+  streamStaticTarget(target, mime, res);
 }
 
 /**
@@ -260,6 +299,7 @@ export function createAppServer(options = {}) {
 
   const db = createDatabase(dbPath, { encryptionKey: options.encryptionKey });
   seedDatabaseIfEmpty(db, DEFAULT_TIMEZONE);
+  seedClassroomIfEmpty(db, DEFAULT_TIMEZONE);
   const sseHub = createSseHub();
   const rateLimiter = createRateLimiter();
 
@@ -280,8 +320,8 @@ export function createAppServer(options = {}) {
     return true;
   }
 
-  function requireAuth(req, res, urlObj, { allowQueryToken = false } = {}) {
-    const { token, source } = getTokenFromRequest(req, urlObj, { allowQueryToken });
+  function requireAuth(req, res) {
+    const { token, source } = getTokenFromRequest(req);
     const method = (req.method || 'GET').toUpperCase();
     if (!verifySameOriginForCookieMutation(req, method, source)) {
       sendJson(res, 403, { code: 'CSRF_BLOCKED', error: 'Origen de solicitud inválido (protección CSRF).' });
@@ -308,18 +348,26 @@ export function createAppServer(options = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
-    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    const pathname = urlObj.pathname;
-    const method = (req.method || 'GET').toUpperCase();
-    const clientIp = getClientIp(req);
-    const userAgent = String(req.headers['user-agent'] || '');
-
-    if (!pathname.startsWith('/api/')) {
-      serveStaticFile(pathname, res);
-      return;
-    }
-
     try {
+      const rawHost = String(req.headers.host || 'localhost').trim();
+      const safeHost = /^[a-zA-Z0-9.:[\]-]{1,255}$/.test(rawHost) ? rawHost : 'localhost';
+      let urlObj;
+      try {
+        urlObj = new URL(req.url || '/', `http://${safeHost}`);
+      } catch {
+        return sendJson(res, 400, { error: 'URL de solicitud inválida.' });
+      }
+
+      const pathname = urlObj.pathname;
+      const method = (req.method || 'GET').toUpperCase();
+      const clientIp = getClientIp(req);
+      const userAgent = String(req.headers['user-agent'] || '');
+
+      if (!pathname.startsWith('/api/')) {
+        serveStaticFile(pathname, res);
+        return;
+      }
+
       const tz = getClientTimeZone(req);
 
       // ------------------------------------------------------------------
@@ -327,7 +375,12 @@ export function createAppServer(options = {}) {
       // ------------------------------------------------------------------
       if (method === 'GET' && pathname === '/api/health') {
         const sqliteVer = db.prepare('SELECT sqlite_version() AS v').get()?.v || '3.x';
-        return sendJson(res, 200, { ok: true, timeZone: tz, database: `SQLite ${sqliteVer}` });
+        return sendJson(res, 200, {
+          ok: true,
+          timeZone: tz,
+          database: `SQLite ${sqliteVer}`,
+          demoMode: Boolean(enableDemoInbox)
+        });
       }
 
       if (method === 'GET' && pathname === '/api/groups') {
@@ -590,9 +643,15 @@ export function createAppServer(options = {}) {
       }
 
       // ------------------------------------------------------------------
-      // Canal SSE en Tiempo Real (soporta ticket efímero de 1 uso o Cookie HttpOnly)
+      // Canal SSE en Tiempo Real (soporta ticket efímero de 1 uso o Cookie HttpOnly / Authorization; nunca query token maestro)
       // ------------------------------------------------------------------
       if (method === 'GET' && pathname === '/api/events') {
+        if (urlObj.searchParams.has('token')) {
+          return sendJson(res, 401, {
+            code: 'QUERY_TOKEN_FORBIDDEN',
+            error: 'Por seguridad no se admite el token maestro en la URL. Usa un ticket efímero o sesión HttpOnly.'
+          });
+        }
         const ticketParam = urlObj.searchParams.get('ticket') || '';
         if (ticketParam) {
           const ticketUser = consumeSseTicket(db, ticketParam);
@@ -602,7 +661,7 @@ export function createAppServer(options = {}) {
           sseHub.registerClient(ticketUser.id, res);
           return;
         }
-        const auth = requireAuth(req, res, urlObj, { allowQueryToken: true });
+        const auth = requireAuth(req, res);
         if (!auth) return;
         sseHub.registerClient(auth.user.id, res);
         return;
@@ -611,10 +670,32 @@ export function createAppServer(options = {}) {
       // ------------------------------------------------------------------
       // Rutas autenticadas a partir de este punto
       // ------------------------------------------------------------------
-      const auth = requireAuth(req, res, urlObj);
+      const auth = requireAuth(req, res);
       if (!auth) return;
 
+      if (pathname.startsWith('/api/classroom/')) {
+        const handled = await handleClassroomApi({
+          req,
+          res,
+          urlObj,
+          pathname,
+          method,
+          db,
+          auth,
+          tz,
+          sseHub,
+          clientIp,
+          parseJsonBody,
+          sendJson,
+          checkRate,
+          requireRole,
+          teacherTeachesGroup
+        });
+        if (handled) return;
+      }
+
       if (method === 'POST' && pathname === '/api/events/ticket') {
+        if (!checkRate(res, `sse_ticket:${auth.user.id}`, 20, 60_000)) return;
         const ticketData = createSseTicket(db, auth.user.id);
         return sendJson(res, 201, ticketData);
       }
@@ -654,6 +735,7 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/auth/change-password') {
+        if (!checkRate(res, `chg_pwd:${auth.user.id}`, 8, 5 * 60_000)) return;
         const body = await parseJsonBody(req);
         const result = changeAuthenticatedPassword(
           db,
@@ -680,6 +762,7 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'PUT' && pathname === '/api/profile') {
+        if (!checkRate(res, `profile:${auth.user.id}`, 20, 60_000)) return;
         const body = await parseJsonBody(req);
         const name = cleanControlChars(body.name ?? auth.user.name);
         const email = cleanControlChars(body.email ?? auth.user.email).toLowerCase();
@@ -730,6 +813,7 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/profile/export') {
+        if (!checkRate(res, `export:${auth.user.id}`, 6, 5 * 60_000)) return;
         const tasks = db
           .prepare(
             'SELECT id, subject_name, subject_color, title, description, due_at, priority, completed, completed_at, points_awarded, created_at FROM tasks WHERE user_id = ? ORDER BY due_at ASC'
@@ -792,14 +876,21 @@ export function createAppServer(options = {}) {
           const logs = db
             .prepare(
               `SELECT a.id, a.user_id AS userId, u.name AS userName, u.role AS userRole,
-                      a.action, a.severity, a.ip_address AS ipAddress, a.details_json AS detailsJson,
-                      a.created_at AS createdAt, substr(a.entry_hash, 1, 16) AS shortHash
+                      a.action, a.severity, a.created_at AS createdAt, substr(a.entry_hash, 1, 16) AS shortHash
                FROM audit_logs a
                LEFT JOIN users u ON u.id = a.user_id
+               WHERE a.user_id IS NULL
+                  OR a.user_id = ?
+                  OR (
+                    u.role = 'student'
+                    AND EXISTS (
+                      SELECT 1 FROM subjects s WHERE s.group_id = u.group_id AND s.teacher_id = ?
+                    )
+                  )
                ORDER BY a.id DESC
                LIMIT 25`
             )
-            .all();
+            .all(auth.user.id, auth.user.id);
           return sendJson(res, 200, { logs });
         }
 
@@ -1331,6 +1422,7 @@ export function createAppServer(options = {}) {
 
       if (method === 'POST' && pathname === '/api/teacher/subjects') {
         if (!requireRole(auth, res, 'teacher')) return;
+        if (!checkRate(res, `t_sub:${auth.user.id}`, 20, 60_000)) return;
         const body = await parseJsonBody(req);
         const code = cleanControlChars(body.code).toUpperCase();
         const name = cleanControlChars(body.name);
@@ -1372,6 +1464,89 @@ export function createAppServer(options = {}) {
         return sendJson(res, 201, { subject });
       }
 
+      const teacherSubjectItemMatch = pathname.match(/^\/api\/teacher\/subjects\/(\d+)$/);
+      if (method === 'DELETE' && teacherSubjectItemMatch) {
+        if (!requireRole(auth, res, 'teacher')) return;
+        const subjectId = Number(teacherSubjectItemMatch[1]);
+        const subject = db
+          .prepare('SELECT id, code, name, teacher_id FROM subjects WHERE id = ?')
+          .get(subjectId);
+        if (!subject) {
+          return sendJson(res, 404, { error: 'Asignatura no encontrada.' });
+        }
+        if (subject.teacher_id !== auth.user.id) {
+          return sendJson(res, 403, { error: 'Solo el docente titular puede eliminar esta asignatura.' });
+        }
+
+        const diskFiles = withTransaction(db, () => {
+          const asgIds = db
+            .prepare('SELECT id FROM assignments WHERE subject_id = ?')
+            .all(subjectId)
+            .map((r) => r.id);
+          const annIds = db
+            .prepare('SELECT id FROM announcements WHERE subject_id = ?')
+            .all(subjectId)
+            .map((r) => r.id);
+
+          const toRemove = [];
+          if (asgIds.length > 0) {
+            const phAsg = asgIds.map(() => '?').join(',');
+            const asgFiles = db
+              .prepare(
+                `SELECT stored_name FROM classroom_attachments WHERE parent_type = 'assignment' AND parent_id IN (${phAsg})`
+              )
+              .all(...asgIds);
+            for (const f of asgFiles) toRemove.push(f.stored_name);
+
+            const subIds = db
+              .prepare(`SELECT id FROM submissions WHERE assignment_id IN (${phAsg})`)
+              .all(...asgIds)
+              .map((r) => r.id);
+            if (subIds.length > 0) {
+              const phSub = subIds.map(() => '?').join(',');
+              const subFiles = db
+                .prepare(
+                  `SELECT stored_name FROM classroom_attachments WHERE parent_type = 'submission' AND parent_id IN (${phSub})`
+                )
+                .all(...subIds);
+              for (const f of subFiles) toRemove.push(f.stored_name);
+              db.prepare(
+                `DELETE FROM classroom_attachments WHERE parent_type = 'submission' AND parent_id IN (${phSub})`
+              ).run(...subIds);
+            }
+            db.prepare(
+              `DELETE FROM classroom_attachments WHERE parent_type = 'assignment' AND parent_id IN (${phAsg})`
+            ).run(...asgIds);
+          }
+
+          if (annIds.length > 0) {
+            const phAnn = annIds.map(() => '?').join(',');
+            const annFiles = db
+              .prepare(
+                `SELECT stored_name FROM classroom_attachments WHERE parent_type = 'announcement' AND parent_id IN (${phAnn})`
+              )
+              .all(...annIds);
+            for (const f of annFiles) toRemove.push(f.stored_name);
+            db.prepare(
+              `DELETE FROM classroom_attachments WHERE parent_type = 'announcement' AND parent_id IN (${phAnn})`
+            ).run(...annIds);
+          }
+
+          db.prepare('DELETE FROM subjects WHERE id = ?').run(subjectId);
+          appendAuditLog(db, {
+            userId: auth.user.id,
+            action: 'TEACHER_SUBJECT_DELETED',
+            severity: 'warning',
+            ipAddress: clientIp,
+            details: { subjectId, code: subject.code }
+          });
+          return toRemove;
+        });
+
+        for (const sf of diskFiles) removeDiskAttachmentSafe(db.uploadsDir, sf);
+        return sendJson(res, 200, { ok: true, deletedId: subjectId });
+      }
+
       if (method === 'GET' && pathname === '/api/teacher/schedule') {
         if (!requireRole(auth, res, 'teacher')) return;
         const schedule = db
@@ -1392,6 +1567,7 @@ export function createAppServer(options = {}) {
 
       if (method === 'POST' && pathname === '/api/teacher/schedule') {
         if (!requireRole(auth, res, 'teacher')) return;
+        if (!checkRate(res, `t_sch:${auth.user.id}`, 30, 60_000)) return;
         const body = await parseJsonBody(req);
         const subjectId = Number(body.subjectId);
         const dayOfWeek = Number(body.dayOfWeek);
@@ -1461,6 +1637,28 @@ export function createAppServer(options = {}) {
         return sendJson(res, 201, { block });
       }
 
+      const teacherScheduleItemMatch = pathname.match(/^\/api\/teacher\/schedule\/(\d+)$/);
+      if (method === 'DELETE' && teacherScheduleItemMatch) {
+        if (!requireRole(auth, res, 'teacher')) return;
+        const scheduleId = Number(teacherScheduleItemMatch[1]);
+        const block = db
+          .prepare(
+            `SELECT sc.id, s.teacher_id
+             FROM schedules sc
+             JOIN subjects s ON s.id = sc.subject_id
+             WHERE sc.id = ?`
+          )
+          .get(scheduleId);
+        if (!block) {
+          return sendJson(res, 404, { error: 'Bloque de horario no encontrado.' });
+        }
+        if (block.teacher_id !== auth.user.id) {
+          return sendJson(res, 403, { error: 'No tienes permiso para eliminar este bloque horario.' });
+        }
+        db.prepare('DELETE FROM schedules WHERE id = ?').run(scheduleId);
+        return sendJson(res, 200, { ok: true, deletedId: scheduleId });
+      }
+
       // ------------------------------------------------------------------
       // Mensajería Privada Texto Plano Cifrada en Reposo AES-256-GCM (HU-47..HU-50)
       // ------------------------------------------------------------------
@@ -1497,22 +1695,50 @@ export function createAppServer(options = {}) {
             .all(auth.user.id);
         }
 
+        if (contacts.length === 0) {
+          return sendJson(res, 200, { contacts: [] });
+        }
+
+        // Consulta en lote (elimina problema N+1 de 2 consultas por contacto)
+        const contactIds = contacts.map((c) => c.id);
+        const ph = contactIds.map(() => '?').join(',');
+
+        const unreadRows = db
+          .prepare(
+            `SELECT sender_id AS contactId, COUNT(*) AS cnt
+             FROM private_messages
+             WHERE receiver_id = ? AND is_read = 0 AND sender_id IN (${ph})
+             GROUP BY sender_id`
+          )
+          .all(auth.user.id, ...contactIds);
+        const unreadMap = new Map(unreadRows.map((r) => [r.contactId, r.cnt]));
+
+        const lastMsgRows = db
+          .prepare(
+            `SELECT pm.id, pm.sender_id, pm.receiver_id, pm.content, pm.created_at
+             FROM private_messages pm
+             JOIN (
+               SELECT CASE WHEN sender_id = ? THEN receiver_id ELSE sender_id END AS peer_id,
+                      MAX(id) AS max_id
+               FROM private_messages
+               WHERE (sender_id = ? AND receiver_id IN (${ph}))
+                  OR (receiver_id = ? AND sender_id IN (${ph}))
+               GROUP BY peer_id
+             ) latest ON latest.max_id = pm.id`
+          )
+          .all(auth.user.id, auth.user.id, ...contactIds, auth.user.id, ...contactIds);
+
+        const lastMsgMap = new Map();
+        for (const m of lastMsgRows) {
+          const peerId = m.sender_id === auth.user.id ? m.receiver_id : m.sender_id;
+          lastMsgMap.set(peerId, m);
+        }
+
         const enriched = contacts.map((c) => {
-          const unread = db
-            .prepare(
-              'SELECT COUNT(*) AS count FROM private_messages WHERE sender_id = ? AND receiver_id = ? AND is_read = 0'
-            )
-            .get(c.id, auth.user.id).count;
-          const lastMsg = db
-            .prepare(
-              `SELECT content, created_at FROM private_messages
-               WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
-               ORDER BY id DESC LIMIT 1`
-            )
-            .get(auth.user.id, c.id, c.id, auth.user.id);
+          const lastMsg = lastMsgMap.get(c.id);
           return {
             ...c,
-            unreadCount: unread,
+            unreadCount: unreadMap.get(c.id) || 0,
             lastMessage: lastMsg ? decryptMessageContent(db, lastMsg.content) : null,
             lastMessageAt: lastMsg ? lastMsg.created_at : null
           };
@@ -1635,6 +1861,13 @@ export function createAppServer(options = {}) {
       db.close();
     } catch {
       // Ignorado si ya estaba cerrada
+    }
+    if (db._ephemeralUploadsDir) {
+      try {
+        fs.rmSync(db._ephemeralUploadsDir, { recursive: true, force: true });
+      } catch {
+        // Ignorado
+      }
     }
   });
 

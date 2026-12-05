@@ -135,3 +135,38 @@ export function formatTimeFromIso(isoStr) {
     hour12: false
   }).format(dt);
 }
+
+export function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'archivo';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function apiDownloadBlob(path) {
+  const token = getStoredToken();
+  const headers = {
+    'X-Client-Timezone': getClientTimeZone()
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const resp = await fetch(path, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers
+  });
+  if (!resp.ok) {
+    const errData = await resp.json().catch(() => ({}));
+    if (resp.status === 401 && (errData.code === 'SESSION_EXPIRED' || errData.code === 'INVALID_SESSION')) {
+      setStoredToken('');
+      onSessionExpiredCallback(errData.error || 'Tu sesión expiró por inactividad.');
+    }
+    throw new Error(errData.error || 'No se pudo descargar el archivo.');
+  }
+  return resp.blob();
+}

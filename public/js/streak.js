@@ -1,5 +1,6 @@
 import { apiFetch, escapeHtml } from './api.js';
 import { iconSvg } from './icons.js';
+import { closeModal, openModal, withButtonLoading } from './ui.js';
 
 const THEME_ICON_BY_ID = {
   classic: 'flame',
@@ -128,22 +129,24 @@ export function initStreakHandlers() {
     if (!cachedStreak) return;
     previewThemeId = cachedStreak.streakTheme || 'classic';
     renderThemesModal();
-    streakModal.classList.remove('hidden');
+    openModal(streakModal, pillBtn);
   });
 
-  saveThemeBtn.addEventListener('click', async () => {
-    try {
-      const res = await apiFetch('/api/streak/theme', {
-        method: 'PUT',
-        body: { themeId: previewThemeId }
-      });
-      streakModal.classList.add('hidden');
-      await refreshStreakWidget();
-      onUserUpdated(res.user);
-    } catch (err) {
-      themeAlert.className = 'alert error';
-      themeAlert.textContent = err.message;
-      themeAlert.classList.remove('hidden');
-    }
-  });
+  saveThemeBtn.addEventListener('click', () =>
+    withButtonLoading(saveThemeBtn, async () => {
+      try {
+        const res = await apiFetch('/api/streak/theme', {
+          method: 'PUT',
+          body: { themeId: previewThemeId }
+        });
+        closeModal(streakModal);
+        await refreshStreakWidget();
+        onUserUpdated(res.user);
+      } catch (err) {
+        themeAlert.className = 'alert error';
+        themeAlert.textContent = err.message;
+        themeAlert.classList.remove('hidden');
+      }
+    })
+  );
 }

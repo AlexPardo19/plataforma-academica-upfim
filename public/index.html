@@ -84,8 +84,13 @@
         <span id="chat-unread-badge" class="badge danger hidden">0</span>
       </button>
 
+      <!-- Tema Claro / Oscuro -->
+      <button id="theme-toggle-btn" class="icon-pill-btn" type="button" title="Cambiar tema claro u oscuro" aria-label="Cambiar tema claro u oscuro">
+        <span id="theme-toggle-icon" aria-hidden="true"></span>
+      </button>
+
       <!-- Botón Tutorial (HU-10) -->
-      <button id="open-tutorial-btn" class="icon-pill-btn" title="Ver guía de uso">
+      <button id="open-tutorial-btn" class="icon-pill-btn" type="button" title="Ver guía de uso">
         <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="9"/><path d="M9.4 9a2.7 2.7 0 0 1 5.1.9c0 1.8-2.5 2.3-2.5 3.8"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/>
         </svg>
@@ -117,7 +122,7 @@
         Registra entregas por asignatura, prioridad y horario local, recibe recordatorios oportunos
         dentro de la plataforma y mantén comunicación directa con tus docentes.
       </p>
-      <div class="demo-box">
+      <div id="demo-access-box" class="demo-box">
         <div class="demo-box-label">Acceso rápido de demostración (clave: <code>Demo1234!</code>)</div>
         <div class="demo-actions">
           <button type="button" id="demo-student-btn" class="btn primary">Entrar como Estudiante</button>
@@ -127,10 +132,15 @@
     </section>
 
     <section class="auth-card">
-      <div class="tabs" role="tablist">
-        <button type="button" class="tab-btn active" data-auth-tab="login">Iniciar sesión</button>
-        <button type="button" class="tab-btn" data-auth-tab="register">Crear cuenta</button>
-        <button type="button" class="tab-btn" data-auth-tab="recover">Recuperar clave</button>
+      <div class="auth-card-top">
+        <div class="tabs" role="tablist" aria-label="Acceso a la plataforma">
+          <button type="button" role="tab" aria-selected="true" class="tab-btn active" data-auth-tab="login">Iniciar sesión</button>
+          <button type="button" role="tab" aria-selected="false" class="tab-btn" data-auth-tab="register">Crear cuenta</button>
+          <button type="button" role="tab" aria-selected="false" class="tab-btn" data-auth-tab="recover">Recuperar clave</button>
+        </div>
+        <button type="button" id="auth-theme-toggle-btn" class="btn ghost icon-only" title="Cambiar tema claro u oscuro" aria-label="Cambiar tema claro u oscuro">
+          <span id="auth-theme-toggle-icon" aria-hidden="true"></span>
+        </button>
       </div>
 
       <div id="auth-alert" class="alert hidden" role="alert"></div>
@@ -176,8 +186,8 @@
           </label>
           <label id="reg-teacher-code-wrap" class="hidden">
             Código institucional docente *
-            <input type="password" id="reg-teacher-code" placeholder="UPFIM-DOCENTE-2026" autocomplete="off" />
-            <small class="muted">Demo institucional: <code>UPFIM-DOCENTE-2026</code></small>
+            <input type="password" id="reg-teacher-code" placeholder="Código institucional asignado" autocomplete="off" />
+            <small id="demo-teacher-code-hint" class="muted">Demo institucional: <code>UPFIM-DOCENTE-2026</code></small>
           </label>
         </div>
         <button type="submit" class="btn primary full">Crear cuenta e iniciar</button>
@@ -216,131 +226,184 @@
 
   <!-- Dashboard Principal Estudiante -->
   <main id="student-view" class="app-shell hidden">
-    <section class="student-toolbar card">
-      <div class="toolbar-top">
-        <div>
-          <h2>Mi Agenda Académica</h2>
-          <p class="muted" id="student-group-subtitle">Grupo asignado</p>
-        </div>
-        <div class="toolbar-primary-actions">
-          <div class="view-switcher" role="group" aria-label="Modo de visualización">
-            <button type="button" class="switch-btn active" data-view-mode="weekly">Semanal</button>
-            <button type="button" class="switch-btn" data-view-mode="daily">Diaria</button>
-            <button type="button" class="switch-btn" data-view-mode="history">Historial</button>
-          </div>
-          <button type="button" id="new-task-btn" class="btn primary">
-            <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-            </svg>
-            <span>Nueva tarea</span>
-          </button>
-        </div>
+    <section class="section-nav-bar card">
+      <div>
+        <h2 class="section-nav-title">Aula y Agenda Académica</h2>
+        <p class="muted small-text" id="student-group-subtitle" style="margin:2px 0 0;">Grupo asignado</p>
       </div>
-
-      <div class="toolbar-filters">
-        <div class="search-box">
-          <svg class="ui-icon search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>
+      <div class="section-nav-tabs" role="tablist" aria-label="Módulos del estudiante">
+        <button type="button" role="tab" aria-selected="true" class="section-nav-btn active" data-student-section="classroom">
+          <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>
           </svg>
-          <input type="text" id="task-search-input" placeholder="Buscar tarea por palabra clave..." />
-          <button type="button" id="clear-search-btn" class="clear-x hidden" title="Limpiar búsqueda" aria-label="Limpiar búsqueda">
-            <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
-
-        <select id="subject-filter-select" data-select-icon="book" aria-label="Filtrar por materia">
-          <option value="ALL">Todas las materias</option>
-        </select>
-
-        <select id="sort-select" data-select-icon="sort" aria-label="Ordenar tareas">
-          <option value="due_at">Ordenar: Fecha límite</option>
-          <option value="priority">Ordenar: Prioridad</option>
-        </select>
-
-        <div id="week-nav" class="week-nav">
-          <button type="button" id="prev-week-btn" class="btn ghost icon-only" title="Semana anterior" aria-label="Semana anterior">
-            <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="15 18 9 12 15 6"/>
-            </svg>
-          </button>
-          <span id="week-range-label" class="week-label">Semana actual</span>
-          <button type="button" id="today-week-btn" class="btn ghost small">Hoy</button>
-          <button type="button" id="next-week-btn" class="btn ghost icon-only" title="Semana siguiente" aria-label="Semana siguiente">
-            <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="9 18 15 12 9 6"/>
-            </svg>
-          </button>
-        </div>
-
-        <div id="history-month-wrap" class="hidden">
-          <input type="month" id="history-month-input" aria-label="Filtrar historial por mes" />
-        </div>
+          <span>Trabajos de clase</span>
+          <span id="classroom-pending-badge" class="badge neutral">0</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" class="section-nav-btn" data-student-section="stream">
+          <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>
+          </svg>
+          <span>Tablón de avisos</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" class="section-nav-btn" data-student-section="grades">
+          <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="6"/><path d="M15.48 12.89 17 22l-5-3-5 3 1.52-9.11"/>
+          </svg>
+          <span>Calificaciones</span>
+        </button>
+        <button type="button" role="tab" aria-selected="false" class="section-nav-btn" data-student-section="agenda">
+          <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="17" rx="2.5"/><line x1="16" y1="2.5" x2="16" y2="6"/><line x1="8" y1="2.5" x2="8" y2="6"/><line x1="3" y1="9.5" x2="21" y2="9.5"/>
+          </svg>
+          <span>Mi agenda personal</span>
+        </button>
       </div>
     </section>
 
-    <div class="student-layout">
-      <!-- Contenido principal: Tablero Semanal / Vista Diaria / Historial -->
-      <section id="tasks-container" class="tasks-stage"></section>
+    <section id="student-classroom-section"></section>
+    <section id="student-stream-section" class="hidden"></section>
+    <section id="student-grades-section" class="hidden"></section>
 
-      <!-- Panel lateral compacto: Temporizador de Concentración Pomodoro -->
-      <aside class="focus-panel card">
-        <div class="panel-head">
-          <div class="panel-title-row">
-            <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
-            </svg>
-            <h3>Enfoque Pomodoro</h3>
+    <div id="student-agenda-section" class="hidden">
+      <section class="student-toolbar card">
+        <div class="toolbar-top">
+          <div>
+            <h2>Mi Agenda Personal</h2>
+            <p class="muted">Organiza tus recordatorios propios, bloques de estudio y seguimiento diario</p>
           </div>
-          <span class="chip-mini">Activo</span>
+          <div class="toolbar-primary-actions">
+            <div class="view-switcher" role="group" aria-label="Modo de visualización">
+              <button type="button" class="switch-btn active" data-view-mode="weekly">Semanal</button>
+              <button type="button" class="switch-btn" data-view-mode="daily">Diaria</button>
+              <button type="button" class="switch-btn" data-view-mode="history">Historial</button>
+            </div>
+            <button type="button" id="new-task-btn" class="btn primary">
+              <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+              <span>Nueva tarea</span>
+            </button>
+          </div>
         </div>
-        <p id="timer-task-label" class="muted small-text">Selecciona "Enfocar" en una tarea o inicia un bloque libre.</p>
 
-        <div class="timer-ring-wrap">
-          <svg class="timer-ring-svg" viewBox="0 0 120 120" aria-hidden="true">
-            <circle class="timer-ring-track" cx="60" cy="60" r="52" />
-            <circle id="timer-ring-progress" class="timer-ring-progress" cx="60" cy="60" r="52" />
-          </svg>
-          <div class="timer-display" id="timer-display">25:00</div>
-        </div>
-
-        <div class="timer-presets">
-          <button type="button" class="btn ghost small" data-timer-mins="25">25m Estudio</button>
-          <button type="button" class="btn ghost small" data-timer-mins="5">5m Pausa</button>
-          <button type="button" class="btn ghost small" data-timer-mins="45">45m Profundo</button>
-        </div>
-        <div class="timer-controls">
-          <button type="button" id="timer-start-btn" class="btn primary full">Iniciar</button>
-          <button type="button" id="timer-pause-btn" class="btn secondary full hidden">Pausar</button>
-          <button type="button" id="timer-reset-btn" class="btn ghost icon-only" title="Reiniciar reloj" aria-label="Reiniciar reloj">
-            <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/>
+        <div class="toolbar-filters">
+          <div class="search-box">
+            <svg class="ui-icon search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>
             </svg>
-          </button>
+            <input type="text" id="task-search-input" placeholder="Buscar tarea por palabra clave..." />
+            <button type="button" id="clear-search-btn" class="clear-x hidden" title="Limpiar búsqueda" aria-label="Limpiar búsqueda">
+              <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+            </button>
+          </div>
+
+          <select id="subject-filter-select" data-select-icon="book" aria-label="Filtrar por materia">
+            <option value="ALL">Todas las materias</option>
+          </select>
+
+          <select id="sort-select" data-select-icon="sort" aria-label="Ordenar tareas">
+            <option value="due_at">Ordenar: Fecha límite</option>
+            <option value="priority">Ordenar: Prioridad</option>
+          </select>
+
+          <div id="week-nav" class="week-nav">
+            <button type="button" id="prev-week-btn" class="btn ghost icon-only" title="Semana anterior" aria-label="Semana anterior">
+              <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+            <span id="week-range-label" class="week-label">Semana actual</span>
+            <button type="button" id="today-week-btn" class="btn ghost small">Hoy</button>
+            <button type="button" id="next-week-btn" class="btn ghost icon-only" title="Semana siguiente" aria-label="Semana siguiente">
+              <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="9 18 15 12 9 6"/>
+              </svg>
+            </button>
+          </div>
+
+          <div id="history-month-wrap" class="hidden">
+            <input type="month" id="history-month-input" aria-label="Filtrar historial por mes" />
+          </div>
         </div>
-      </aside>
+      </section>
+
+      <div class="student-layout">
+        <!-- Contenido principal: Tablero Semanal / Vista Diaria / Historial -->
+        <section id="tasks-container" class="tasks-stage"></section>
+
+        <!-- Panel lateral compacto: Temporizador de Concentración Pomodoro -->
+        <aside class="focus-panel card">
+          <div class="panel-head">
+            <div class="panel-title-row">
+              <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
+              </svg>
+              <h3>Enfoque Pomodoro</h3>
+            </div>
+            <span id="timer-status-chip" class="chip-mini">Listo</span>
+          </div>
+          <div class="timer-task-row">
+            <p id="timer-task-label" class="muted small-text" style="margin:0;">Selecciona "Enfocar" en una tarea o inicia un bloque libre.</p>
+            <button type="button" id="timer-clear-task-btn" class="clear-x hidden" title="Desvincular tarea" aria-label="Desvincular tarea">
+              <svg class="ui-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="timer-ring-wrap">
+            <svg class="timer-ring-svg" viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="timer-ring-track" cx="60" cy="60" r="52" />
+              <circle id="timer-ring-progress" class="timer-ring-progress" cx="60" cy="60" r="52" />
+            </svg>
+            <div class="timer-display" id="timer-display">25:00</div>
+          </div>
+
+          <div class="timer-presets">
+            <button type="button" class="btn ghost small" data-timer-mins="25">25m Estudio</button>
+            <button type="button" class="btn ghost small" data-timer-mins="5">5m Pausa</button>
+            <button type="button" class="btn ghost small" data-timer-mins="45">45m Profundo</button>
+          </div>
+          <div class="timer-controls">
+            <button type="button" id="timer-start-btn" class="btn primary full">Iniciar</button>
+            <button type="button" id="timer-pause-btn" class="btn secondary full hidden">Pausar</button>
+            <button type="button" id="timer-reset-btn" class="btn ghost icon-only" title="Reiniciar reloj" aria-label="Reiniciar reloj">
+              <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/>
+              </svg>
+            </button>
+          </div>
+        </aside>
+      </div>
     </div>
   </main>
 
-  <!-- Portal Docente de Exclusiva Consulta (HU-43..HU-46) -->
+  <!-- Portal Docente (Classroom + Supervisión de Agenda) -->
   <main id="teacher-view" class="app-shell hidden">
     <section class="teacher-banner card">
       <div>
-        <h2>Portal Docente — Supervisión Académica</h2>
+        <h2>Portal Docente — Aula y Supervisión</h2>
         <p class="muted">
-          Espacio de seguimiento y orientación: consulta el avance por grupo, tus asignaturas e horarios del cuatrimestre
-          y conversa con estudiantes. <strong>Sin asignación de tareas ni captura de calificaciones.</strong>
+          Publica actividades con material adjunto, revisa y califica entregas con retroalimentación, gestiona el tablón de avisos
+          y consulta el libro de calificaciones de tus grupos.
         </p>
       </div>
-      <div class="tabs compact" role="tablist">
-        <button type="button" class="tab-btn active" data-teacher-tab="groups">Grupos</button>
-        <button type="button" class="tab-btn" data-teacher-tab="subjects">Mis materias</button>
-        <button type="button" class="tab-btn" data-teacher-tab="schedule">Mi horario</button>
+      <div class="tabs compact teacher-tabs-wrap" role="tablist" aria-label="Módulos del docente">
+        <button type="button" role="tab" aria-selected="true" class="tab-btn active" data-teacher-tab="assignments">Trabajos de clase</button>
+        <button type="button" role="tab" aria-selected="false" class="tab-btn" data-teacher-tab="stream">Tablón</button>
+        <button type="button" role="tab" aria-selected="false" class="tab-btn" data-teacher-tab="gradebook">Calificaciones</button>
+        <button type="button" role="tab" aria-selected="false" class="tab-btn" data-teacher-tab="groups">Agenda grupos</button>
+        <button type="button" role="tab" aria-selected="false" class="tab-btn" data-teacher-tab="subjects">Mis materias</button>
+        <button type="button" role="tab" aria-selected="false" class="tab-btn" data-teacher-tab="schedule">Mi horario</button>
       </div>
     </section>
 
-    <section id="teacher-groups-tab" class="teacher-tab-panel"></section>
+    <section id="teacher-assignments-tab" class="teacher-tab-panel"></section>
+    <section id="teacher-stream-tab" class="teacher-tab-panel hidden"></section>
+    <section id="teacher-gradebook-tab" class="teacher-tab-panel hidden"></section>
+    <section id="teacher-groups-tab" class="teacher-tab-panel hidden"></section>
     <section id="teacher-subjects-tab" class="teacher-tab-panel hidden"></section>
     <section id="teacher-schedule-tab" class="teacher-tab-panel hidden"></section>
   </main>
@@ -402,7 +465,7 @@
   <!-- ================================================================== -->
 
   <!-- Modal Crear / Editar Tarea (HU-11, HU-12, HU-17, HU-18) -->
-  <div id="task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
     <div class="modal-card">
       <header class="modal-header">
         <h3 id="task-modal-title">Nueva tarea académica</h3>
@@ -455,32 +518,32 @@
     </div>
   </div>
 
-  <!-- Modal Confirmación de Eliminación (HU-14) -->
-  <div id="delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <!-- Modal Confirmación de Eliminación / Acción Destructiva (HU-14) -->
+  <div id="delete-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
     <div class="modal-card narrow">
       <header class="modal-header">
-        <h3>Confirmar eliminación</h3>
+        <h3 id="delete-modal-title">Confirmar eliminación</h3>
         <button type="button" class="close-modal" data-close-modal="delete-modal" aria-label="Cerrar">
           <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
           </svg>
         </button>
       </header>
-      <p class="muted" style="margin:0 0 14px; line-height:1.5;">
-        ¿Deseas eliminar permanentemente la tarea <strong id="delete-task-name" style="color:var(--text)"></strong>? Esta acción no se puede deshacer.
+      <p id="delete-modal-body" class="muted" style="margin:0 0 14px; line-height:1.5;">
+        ¿Deseas eliminar permanentemente este registro? Esta acción no se puede deshacer.
       </p>
       <div class="modal-actions">
         <button type="button" class="btn ghost" data-close-modal="delete-modal">Cancelar</button>
-        <button type="button" id="confirm-delete-btn" class="btn danger">Eliminar tarea</button>
+        <button type="button" id="confirm-delete-btn" class="btn danger">Eliminar</button>
       </div>
     </div>
   </div>
 
   <!-- Modal Personalizar Racha (HU-34..HU-37) -->
-  <div id="streak-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="streak-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="streak-modal-title">
     <div class="modal-card wide">
       <header class="modal-header">
-        <h3>Personalizar diseño de racha</h3>
+        <h3 id="streak-modal-title">Personalizar diseño de racha</h3>
         <button type="button" class="close-modal" data-close-modal="streak-modal" aria-label="Cerrar">
           <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
@@ -501,11 +564,11 @@
   </div>
 
   <!-- Modal Chat Privado Docente – Alumno (HU-47..HU-50) -->
-  <div id="chat-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="chat-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-modal-title">
     <div class="modal-card chat-modal-card">
       <header class="modal-header">
         <div>
-          <h3>Mensajes privados</h3>
+          <h3 id="chat-modal-title">Mensajes privados</h3>
           <small class="muted">Comunicación directa por texto plano entre estudiante y docente</small>
         </div>
         <button type="button" class="close-modal" data-close-modal="chat-modal" aria-label="Cerrar">
@@ -529,10 +592,10 @@
   </div>
 
   <!-- Modal Perfil de Usuario y Preferencias (HU-05) -->
-  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
     <div class="modal-card wide">
       <header class="modal-header">
-        <h3>Configuración de cuenta</h3>
+        <h3 id="profile-modal-title">Configuración de cuenta</h3>
         <button type="button" class="close-modal" data-close-modal="profile-modal" aria-label="Cerrar">
           <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
@@ -605,11 +668,116 @@
         </div>
         <div id="active-sessions-list" class="sessions-list"></div>
       </div>
+
+      <hr class="divider" />
+
+      <div class="stack-sm">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <h4 class="section-subhead">Seguridad e integridad del sistema</h4>
+          <button type="button" id="teacher-backup-db-btn" class="btn secondary small hidden">Crear respaldo ahora</button>
+        </div>
+        <div id="security-status-box" class="small-text muted">Verificando estado de protección...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Detalle y Entrega de Trabajo de Clase (Estudiante) -->
+  <div id="classroom-work-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cw-modal-title">
+    <div class="modal-card classroom-modal-card">
+      <header class="modal-header">
+        <div>
+          <h3 id="cw-modal-title">Actividad de clase</h3>
+          <small id="cw-modal-subtitle" class="muted">Materia · Grupo</small>
+        </div>
+        <button type="button" class="close-modal" data-close-modal="classroom-work-modal" aria-label="Cerrar">
+          <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </header>
+      <div class="classroom-detail-grid">
+        <div id="cw-detail-left" class="cw-left-col"></div>
+        <div id="cw-detail-right" class="cw-right-col"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Crear / Editar Actividad de Clase (Docente) -->
+  <div id="teacher-assignment-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ta-modal-title">
+    <div class="modal-card wide">
+      <header class="modal-header">
+        <h3 id="ta-modal-title">Nueva actividad de clase</h3>
+        <button type="button" class="close-modal" data-close-modal="teacher-assignment-modal" aria-label="Cerrar">
+          <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </header>
+      <form id="teacher-assignment-form" class="stack-md">
+        <input type="hidden" id="ta-edit-id" />
+        <div id="ta-form-error" class="alert error hidden"></div>
+        <div class="form-row-2">
+          <label>
+            Asignatura y grupo *
+            <select id="ta-subject" required></select>
+          </label>
+          <label>
+            Tema o unidad
+            <input type="text" id="ta-topic" placeholder="Ej. Unidad 2 · Planeación" maxlength="80" />
+          </label>
+        </div>
+        <label>
+          Título de la actividad *
+          <input type="text" id="ta-title" required placeholder="Ej. Práctica de arquitectura en capas" maxlength="200" />
+        </label>
+        <div class="form-row-2">
+          <label>
+            Fecha y hora límite *
+            <input type="datetime-local" id="ta-due" required />
+          </label>
+          <label>
+            Calificación máxima (puntos)
+            <input type="number" id="ta-max-score" min="1" max="1000" value="100" required />
+          </label>
+        </div>
+        <div class="form-row-2" style="align-items:end;">
+          <label>
+            Enlace de referencia (opcional)
+            <input type="url" id="ta-ref-url" placeholder="https://..." maxlength="1024" />
+          </label>
+          <label class="inline-check-label">
+            <input type="checkbox" id="ta-allow-late" class="task-check" checked />
+            <span>Permitir entregas tardías</span>
+          </label>
+        </div>
+        <label>
+          Instrucciones y rúbrica
+          <textarea id="ta-instructions" rows="3" maxlength="6000" placeholder="Describe los criterios, formato de entrega y requerimientos..."></textarea>
+        </label>
+        <div>
+          <span class="field-caption">Material de apoyo adjunto (opcional, máx. 5 archivos de 8 MB)</span>
+          <div id="ta-dropzone" class="upload-dropzone">
+            <input type="file" id="ta-file-input" class="ui-sr-only" multiple />
+            <button type="button" id="ta-pick-file-btn" class="btn ghost small">
+              <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              <span>Adjuntar archivos</span>
+            </button>
+            <span class="small-text muted">o arrastra documentos, PDF, imágenes o código aquí</span>
+          </div>
+          <div id="ta-files-list" class="attachment-list"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" data-close-modal="teacher-assignment-modal">Cancelar</button>
+          <button type="submit" id="ta-submit-btn" class="btn primary">Publicar actividad</button>
+        </div>
+      </form>
     </div>
   </div>
 
   <!-- Modal Tutorial Interactivo Emergente (HU-07..HU-10) -->
-  <div id="tutorial-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+  <div id="tutorial-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tutorial-title">
     <div class="modal-card tutorial-card">
       <header class="modal-header">
         <span id="tutorial-step-badge" class="chip-mini">Paso 1 de 4</span>

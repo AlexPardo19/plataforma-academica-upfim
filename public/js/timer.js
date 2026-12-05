@@ -6,6 +6,8 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * 52; // r = 52 -> ~326.72
 const displayEl = document.getElementById('timer-display');
 const ringProgressEl = document.getElementById('timer-ring-progress');
 const taskLabelEl = document.getElementById('timer-task-label');
+const clearTaskBtn = document.getElementById('timer-clear-task-btn');
+const statusChipEl = document.getElementById('timer-status-chip');
 const startBtn = document.getElementById('timer-start-btn');
 const pauseBtn = document.getElementById('timer-pause-btn');
 const resetBtn = document.getElementById('timer-reset-btn');
@@ -64,11 +66,28 @@ function renderTimer() {
   taskLabelEl.textContent = state.taskTitle
     ? `Enfocado en: ${state.taskTitle}`
     : 'Selecciona "Enfocar" en una tarea o inicia un bloque libre.';
+  clearTaskBtn?.classList.toggle('hidden', !state.taskTitle);
+
+  if (statusChipEl) {
+    if (state.running) {
+      statusChipEl.textContent = 'En curso';
+    } else if (currentMs < state.durationMs && currentMs > 0) {
+      statusChipEl.textContent = 'En pausa';
+    } else {
+      statusChipEl.textContent = 'Listo';
+    }
+  }
+
+  const activeMins = Math.round(state.durationMs / 60000);
+  document.querySelectorAll('[data-timer-mins]').forEach((btn) => {
+    btn.classList.toggle('active-preset', Number(btn.dataset.timerMins) === activeMins);
+  });
 
   if (state.running) {
     startBtn.classList.add('hidden');
     pauseBtn.classList.remove('hidden');
   } else {
+    startBtn.textContent = currentMs < state.durationMs && currentMs > 0 ? 'Reanudar' : 'Iniciar';
     startBtn.classList.remove('hidden');
     pauseBtn.classList.add('hidden');
   }
@@ -159,6 +178,12 @@ export function initPomodoroTimer() {
     state.remainingMs = state.durationMs;
     saveState();
     ensureLoop();
+    renderTimer();
+  });
+
+  clearTaskBtn?.addEventListener('click', () => {
+    state.taskTitle = '';
+    saveState();
     renderTimer();
   });
 

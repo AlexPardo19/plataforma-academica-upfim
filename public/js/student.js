@@ -12,7 +12,15 @@ import { iconSvg } from './icons.js';
 import { evaluateTaskAlerts, showToast } from './notifications.js';
 import { refreshStreakWidget } from './streak.js';
 import { focusTaskInTimer } from './timer.js';
-import { closeAllPopovers, enhanceColorPicker, initSubjectCombobox } from './ui.js';
+import {
+  closeAllPopovers,
+  closeModal,
+  confirmAction,
+  enhanceColorPicker,
+  initSubjectCombobox,
+  openModal,
+  withButtonLoading
+} from './ui.js';
 
 const WEEKDAY_NAMES = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 const PRIORITY_META = {
@@ -30,7 +38,9 @@ let sortOrder = 'due_at';
 let historyMonth = '';
 let cachedTasks = [];
 let serverNowLocal = '';
-let pendingDeleteId = null;
+let searchDebounceTimer = null;
+let latestTaskReqSeq = 0;
+let subjectsLoadedOnce = false;
 
 const tasksContainer = document.getElementById('tasks-container');
 const pendingCounterPill = document.getElementById('pending-counter-pill');
@@ -56,11 +66,6 @@ const colorInput = document.getElementById('task-color-input');
 const dueInput = document.getElementById('task-due-input');
 const priorityInput = document.getElementById('task-priority-input');
 const descInput = document.getElementById('task-desc-input');
-
-// Modal Confirmación Borrado
-const deleteModal = document.getElementById('delete-modal');
-const deleteTaskName = document.getElementById('delete-task-name');
-const confirmDeleteBtn = document.getElementById('confirm-delete-btn');
 
 let knownSubjects = [];
 
@@ -174,12 +179,31 @@ function attachCardEvents() {
   });
 
   tasksContainer.querySelectorAll('[data-delete-task]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const task = cachedTasks.find((t) => t.id === Number(btn.dataset.deleteTask));
       if (!task) return;
-      pendingDeleteId = task.id;
-      deleteTaskName.textContent = `"${task.title}"`;
-      deleteModal.classList.remove('hidden');
+      const ok = await confirmAction({
+        title: 'Confirmar eliminación',
+        message: `¿Deseas eliminar permanentemente la tarea "${task.title}"? Esta acción no se puede deshacer.`,
+        confirmLabel: 'Eliminar tarea',
+        variant: 'danger'
+      });
+      if (!ok) return;
+      try {
+        const res = await apiFetch(`/api/tasks/${task.id}`, { method: 'DELETE' });
+        if (res.revertedPoints > 0) {
+          await refreshStreakWidget();
+          showToast({
+            title: 'Puntos ajustados',
+            body: `Se descontaron -${res.revertedPoints} pts asociados a la entrega de hoy eliminada.`,
+            variant: 'info',
+            autoCloseMs: 6000
+          });
+        }
+        await loadStudentTasks(false, { reloadSubjects: true });
+      } catch (err) {
+        showToast({ title: 'No se pudo eliminar la tarea', body: err.message, variant: 'danger', autoCloseMs: 6000 });
+      }
     });
   });
 }
@@ -232,6 +256,26 @@ function renderTasksView() {
   const endOfWeek = addDaysToDateStr(weekStart, 6);
   weekRangeLabel.textContent = `${formatShortDate(weekStart)} – ${formatShortDate(endOfWeek)}`;
 
+  const nowRef = serverNowLocal || getLocalDateTimeStr();
+  const hiddenOverdue = cachedTasks.filter((t) => {
+    if (t.completed || t.due_at >= nowRef) return false;
+    const d = t.due_at.slice(0, 10);
+    return d < weekStart || d > endOfWeek;
+  });
+
+  const overdueBannerHtml =
+    hiddenOverdue.length > 0
+      ? `
+    <div class="week-overdue-banner">
+      <div class="meta-inline-item">
+        ${iconSvg('alert', { size: 15 })}
+        <span>Tienes <strong>${hiddenOverdue.length}</strong> ${hiddenOverdue.length === 1 ? 'tarea vencida pendiente fuera de esta semana' : 'tareas vencidas pendientes fuera de esta semana'}.</span>
+      </div>
+      <button type="button" id="jump-overdue-week-btn" class="btn secondary small">Ir a semana vencida</button>
+    </div>
+  `
+      : '';
+
   const colsHtml = Array.from({ length: 7 }, (_, i) => {
     const dateStr = addDaysToDateStr(weekStart, i);
     const isToday = dateStr === today;
@@ -251,12 +295,22 @@ function renderTasksView() {
     `;
   }).join('');
 
-  tasksContainer.innerHTML = `<div class="weekly-grid">${colsHtml}</div>`;
+  tasksContainer.innerHTML = `${overdueBannerHtml}<div class="weekly-grid">${colsHtml}</div>`;
+  document.getElementById('jump-overdue-week-btn')?.addEventListener('click', () => {
+    if (hiddenOverdue[0]) {
+      weekStart = getMondayOfWeek(hiddenOverdue[0].due_at.slice(0, 10));
+      renderTasksView();
+    }
+  });
   attachCardEvents();
 }
 
-export async function loadStudentTasks(isLoginSummary = false) {
-  await loadStudentSubjects();
+export async function loadStudentTasks(isLoginSummary = false, { reloadSubjects = false } = {}) {
+  const reqSeq = ++latestTaskReqSeq;
+  if (!subjectsLoadedOnce || reloadSubjects || isLoginSummary) {
+    await loadStudentSubjects();
+    subjectsLoadedOnce = true;
+  }
   const params = new URLSearchParams();
   if (filterSubject && filterSubject !== 'ALL') params.set('subject', filterSubject);
   if (searchTerm) params.set('search', searchTerm);
@@ -267,6 +321,7 @@ export async function loadStudentTasks(isLoginSummary = false) {
   }
 
   const data = await apiFetch(`/api/tasks?${params.toString()}`);
+  if (reqSeq !== latestTaskReqSeq) return;
   cachedTasks = data.tasks || [];
   serverNowLocal = data.nowLocal || getLocalDateTimeStr();
   pendingCounterPill.classList.remove('hidden');
@@ -309,7 +364,7 @@ function openTaskModal(task = null) {
     priorityInput.disabled = false;
   }
 
-  taskModal.classList.remove('hidden');
+  openModal(taskModal);
   titleInput.focus();
 }
 
@@ -371,37 +426,22 @@ export function initStudentHandlers() {
       description: descInput.value.trim()
     };
 
-    try {
-      const editId = editIdInput.value;
-      if (editId) {
-        await apiFetch(`/api/tasks/${editId}`, { method: 'PUT', body: payload });
-      } else {
-        await apiFetch('/api/tasks', { method: 'POST', body: payload });
+    const submitBtn = taskForm.querySelector('button[type="submit"]');
+    await withButtonLoading(submitBtn, async () => {
+      try {
+        const editId = editIdInput.value;
+        if (editId) {
+          await apiFetch(`/api/tasks/${editId}`, { method: 'PUT', body: payload });
+        } else {
+          await apiFetch('/api/tasks', { method: 'POST', body: payload });
+        }
+        closeModal(taskModal);
+        await loadStudentTasks(false, { reloadSubjects: true });
+      } catch (err) {
+        taskFormError.textContent = err.message;
+        taskFormError.classList.remove('hidden');
       }
-      closeAllPopovers();
-      taskModal.classList.add('hidden');
-      await loadStudentTasks();
-    } catch (err) {
-      taskFormError.textContent = err.message;
-      taskFormError.classList.remove('hidden');
-    }
-  });
-
-  confirmDeleteBtn.addEventListener('click', async () => {
-    if (!pendingDeleteId) return;
-    const res = await apiFetch(`/api/tasks/${pendingDeleteId}`, { method: 'DELETE' });
-    pendingDeleteId = null;
-    deleteModal.classList.add('hidden');
-    if (res.revertedPoints > 0) {
-      await refreshStreakWidget();
-      showToast({
-        title: 'Puntos ajustados',
-        body: `Se descontaron -${res.revertedPoints} pts asociados a la entrega de hoy eliminada.`,
-        variant: 'info',
-        autoCloseMs: 6000
-      });
-    }
-    await loadStudentTasks();
+    });
   });
 
   subjectFilterSelect.addEventListener('change', () => {
@@ -417,10 +457,14 @@ export function initStudentHandlers() {
   searchInput.addEventListener('input', () => {
     searchTerm = searchInput.value.trim();
     clearSearchBtn.classList.toggle('hidden', !searchTerm);
-    loadStudentTasks();
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(() => {
+      loadStudentTasks();
+    }, 220);
   });
 
   clearSearchBtn.addEventListener('click', () => {
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     searchInput.value = '';
     searchTerm = '';
     clearSearchBtn.classList.add('hidden');

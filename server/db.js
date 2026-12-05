@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createDataVault, hashToken } from './security.js';
@@ -246,13 +247,44 @@ export function verifyAuditChain(db) {
   };
 }
 
+const STAGED_ATTACHMENT_TTL_MS = 2 * 60 * 60 * 1000;
+
 /**
- * Limpia artefactos efímeros vencidos (sesiones expiradas, enlaces de reseteo caducados y tickets SSE).
+ * Elimina un archivo adjunto del directorio de subidas previniendo recorrido de rutas (Path Traversal).
+ */
+export function removeDiskAttachmentSafe(uploadsDir, storedName) {
+  if (!uploadsDir || !storedName) return;
+  const baseDir = path.resolve(uploadsDir);
+  const fullPath = path.resolve(baseDir, String(storedName));
+  if (!fullPath.startsWith(baseDir + path.sep)) return;
+  try {
+    fs.rmSync(fullPath, { force: true });
+  } catch {
+    // Ignorado si ya no existe en disco
+  }
+}
+
+/**
+ * Limpia artefactos efímeros vencidos (sesiones expiradas, enlaces de reseteo caducados, tickets SSE y adjuntos huérfanos).
  */
 export function purgeExpiredArtifacts(db, nowMs = Date.now()) {
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowMs);
   db.prepare('DELETE FROM password_resets WHERE expires_at <= ? OR used = 1').run(nowMs - 60_000);
   db.prepare('DELETE FROM sse_tickets WHERE expires_at <= ?').run(nowMs);
+
+  const staleCutoffIso = new Date(nowMs - STAGED_ATTACHMENT_TTL_MS).toISOString();
+  const staleStaged = db
+    .prepare(
+      "SELECT id, stored_name FROM classroom_attachments WHERE parent_type = 'staged' AND created_at <= ?"
+    )
+    .all(staleCutoffIso);
+  if (staleStaged.length > 0) {
+    const delStmt = db.prepare('DELETE FROM classroom_attachments WHERE id = ?');
+    for (const att of staleStaged) {
+      delStmt.run(att.id);
+      removeDiskAttachmentSafe(db.uploadsDir, att.stored_name);
+    }
+  }
 }
 
 /**
@@ -475,8 +507,22 @@ export function createDatabase(dbPath, options = {}) {
     keyFilePath
   });
 
+  const uploadsDir =
+    options.uploadsDir ||
+    (dbPath !== ':memory:'
+      ? path.join(path.dirname(dbPath), 'uploads')
+      : fs.mkdtempSync(path.join(os.tmpdir(), 'upfim-uploads-')));
+  fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(uploadsDir, 0o700);
+  } catch {
+    // Ignorado en sistemas sin POSIX chmod
+  }
+
   const db = new DatabaseSync(dbPath);
   db.vault = vault;
+  db.uploadsDir = uploadsDir;
+  db._ephemeralUploadsDir = dbPath === ':memory:' && !options.uploadsDir ? uploadsDir : null;
 
   db.exec('PRAGMA busy_timeout = 5000;');
   if (dbPath !== ':memory:') {
@@ -614,6 +660,81 @@ export function createDatabase(dbPath, options = {}) {
         entry_hash TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS assignments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        teacher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 2 AND 200),
+        instructions TEXT NOT NULL DEFAULT '' CHECK (length(instructions) <= 6000),
+        topic TEXT NOT NULL DEFAULT 'General' CHECK (length(trim(topic)) BETWEEN 1 AND 80),
+        due_at TEXT NOT NULL,
+        max_score INTEGER NOT NULL DEFAULT 100 CHECK (max_score BETWEEN 1 AND 1000),
+        allow_late INTEGER NOT NULL DEFAULT 1 CHECK (allow_late IN (0, 1)),
+        reference_url TEXT NOT NULL DEFAULT '' CHECK (length(reference_url) <= 1024),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS submissions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+        student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'submitted', 'returned', 'graded')),
+        student_comment TEXT NOT NULL DEFAULT '' CHECK (length(student_comment) <= 4000),
+        link_url TEXT NOT NULL DEFAULT '' CHECK (length(link_url) <= 1024),
+        is_late INTEGER NOT NULL DEFAULT 0 CHECK (is_late IN (0, 1)),
+        submitted_at TEXT DEFAULT NULL,
+        score REAL DEFAULT NULL CHECK (score IS NULL OR score >= 0),
+        teacher_feedback TEXT NOT NULL DEFAULT '' CHECK (length(teacher_feedback) <= 4000),
+        graded_at TEXT DEFAULT NULL,
+        graded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        points_awarded INTEGER NOT NULL DEFAULT 0 CHECK (points_awarded >= 0),
+        updated_at TEXT NOT NULL,
+        UNIQUE(assignment_id, student_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS classroom_attachments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uploader_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        parent_type TEXT NOT NULL CHECK (parent_type IN ('assignment', 'submission', 'announcement', 'staged')),
+        parent_id INTEGER DEFAULT NULL,
+        original_name TEXT NOT NULL CHECK (length(trim(original_name)) BETWEEN 1 AND 140),
+        stored_name TEXT NOT NULL UNIQUE,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes BETWEEN 1 AND 8388608),
+        sha256_hash TEXT NOT NULL CHECK (length(sha256_hash) = 64),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS submission_comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+        student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        content TEXT NOT NULL CHECK (length(trim(content)) BETWEEN 1 AND 2000),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS announcements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        teacher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 2 AND 180),
+        content TEXT NOT NULL CHECK (length(trim(content)) BETWEEN 1 AND 4000),
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS announcement_comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        announcement_id INTEGER NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+        author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        content TEXT NOT NULL CHECK (length(trim(content)) BETWEEN 1 AND 1500),
+        created_at TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_tasks_user_due ON tasks(user_id, due_at);
       CREATE INDEX IF NOT EXISTS idx_tasks_user_completed ON tasks(user_id, completed, completed_at);
       CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
@@ -624,6 +745,14 @@ export function createDatabase(dbPath, options = {}) {
       CREATE INDEX IF NOT EXISTS idx_private_msg_pair ON private_messages(sender_id, receiver_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_private_msg_unread ON private_messages(receiver_id, is_read);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_assignments_group_due ON assignments(group_id, due_at);
+      CREATE INDEX IF NOT EXISTS idx_assignments_subject ON assignments(subject_id, teacher_id);
+      CREATE INDEX IF NOT EXISTS idx_submissions_assignment ON submissions(assignment_id, status);
+      CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id, status);
+      CREATE INDEX IF NOT EXISTS idx_attachments_parent ON classroom_attachments(parent_type, parent_id);
+      CREATE INDEX IF NOT EXISTS idx_sub_comments_thread ON submission_comments(assignment_id, student_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_announcements_group ON announcements(group_id, pinned, created_at);
+      CREATE INDEX IF NOT EXISTS idx_ann_comments_ann ON announcement_comments(announcement_id, created_at);
 
       -- Triggers de inmutabilidad en audit_logs (Append-Only Ledger)
       CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
@@ -679,18 +808,31 @@ export function createDatabase(dbPath, options = {}) {
         SELECT RAISE(ABORT, 'El bloque horario debe tener hora de inicio menor a la hora de fin (Lunes a Viernes).');
       END;
 
-      CREATE TRIGGER IF NOT EXISTS trg_private_messages_no_self
-      BEFORE INSERT ON private_messages
-      WHEN NEW.sender_id = NEW.receiver_id
-      BEGIN
-        SELECT RAISE(ABORT, 'No se permite enviar mensajes privados al mismo usuario.');
-      END;
+      DROP TRIGGER IF EXISTS trg_private_messages_no_self;
 
       CREATE TRIGGER IF NOT EXISTS trg_users_non_negative_streak
       BEFORE UPDATE ON users
       WHEN NEW.streak_days < 0 OR NEW.best_streak < 0 OR NEW.streak_points < 0
       BEGIN
         SELECT RAISE(ABORT, 'Los indicadores de racha y puntos no pueden ser negativos.');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_submissions_score_insert
+      BEFORE INSERT ON submissions
+      WHEN NEW.score IS NOT NULL AND (
+        NEW.score < 0 OR NEW.score > (SELECT max_score FROM assignments WHERE id = NEW.assignment_id)
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'La calificación excede el puntaje máximo de la actividad.');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_submissions_score_update
+      BEFORE UPDATE ON submissions
+      WHEN NEW.score IS NOT NULL AND (
+        NEW.score < 0 OR NEW.score > (SELECT max_score FROM assignments WHERE id = NEW.assignment_id)
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'La calificación excede el puntaje máximo de la actividad.');
       END;
     `);
   });

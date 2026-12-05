@@ -1,4 +1,5 @@
 import { apiFetch, escapeHtml } from './api.js';
+import { confirmAction, withButtonLoading } from './ui.js';
 
 const shell = document.getElementById('assistant-shell');
 const fab = document.getElementById('assistant-fab');
@@ -8,10 +9,22 @@ const clearBtn = document.getElementById('assistant-clear-btn');
 const messagesEl = document.getElementById('assistant-messages');
 const form = document.getElementById('assistant-form');
 const input = document.getElementById('assistant-input');
+const submitBtn = form?.querySelector('button[type="submit"]');
+
+let isSending = false;
 
 function formatAssistantContent(text) {
   const safe = escapeHtml(text);
   return safe.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+}
+
+function appendBubbleEl(sender, content) {
+  const div = document.createElement('div');
+  div.className = `bubble ${sender}`;
+  div.innerHTML = formatAssistantContent(content);
+  messagesEl.appendChild(div);
+  messagesEl.scrollTop = messagesEl.scrollHeight;
+  return div;
 }
 
 function renderMessages(messages) {
@@ -39,27 +52,39 @@ export function hideAssistantWidget() {
 
 async function sendAssistantQuestion(text) {
   const clean = text.trim();
-  if (!clean) return;
+  if (!clean || isSending) return;
 
-  const tempBubble = document.createElement('div');
-  tempBubble.className = 'bubble user';
-  tempBubble.textContent = clean;
-  messagesEl.appendChild(tempBubble);
+  isSending = true;
+  if (submitBtn) submitBtn.disabled = true;
+
+  const userBubble = appendBubbleEl('user', clean);
+  const thinkingBubble = document.createElement('div');
+  thinkingBubble.className = 'bubble assistant muted';
+  thinkingBubble.textContent = 'Analizando tus actividades...';
+  messagesEl.appendChild(thinkingBubble);
   messagesEl.scrollTop = messagesEl.scrollHeight;
+
+  const previousInput = input.value;
   input.value = '';
 
   try {
-    await apiFetch('/api/assistant/messages', {
+    const res = await apiFetch('/api/assistant/messages', {
       method: 'POST',
       body: { content: clean }
     });
-    const data = await apiFetch('/api/assistant/messages');
-    renderMessages(data.messages || []);
+    thinkingBubble.remove();
+    if (res.assistantMessage?.content) {
+      appendBubbleEl('assistant', res.assistantMessage.content);
+    }
   } catch (err) {
-    const errBubble = document.createElement('div');
-    errBubble.className = 'bubble assistant';
-    errBubble.textContent = `No se pudo procesar tu mensaje: ${err.message}`;
-    messagesEl.appendChild(errBubble);
+    thinkingBubble.remove();
+    userBubble.remove();
+    input.value = previousInput || clean;
+    appendBubbleEl('assistant', `No se pudo procesar tu mensaje: ${err.message}`);
+  } finally {
+    isSending = false;
+    if (submitBtn) submitBtn.disabled = false;
+    input.focus();
   }
 }
 
@@ -74,15 +99,25 @@ export function initAssistantHandlers() {
   minBtn.addEventListener('click', () => {
     win.classList.add('hidden');
     fab.classList.remove('hidden');
+    fab.focus();
   });
 
   clearBtn.addEventListener('click', async () => {
-    try {
-      const data = await apiFetch('/api/assistant/messages', { method: 'DELETE' });
-      renderMessages(data.messages || []);
-    } catch {
-      // Ignorar
-    }
+    const ok = await confirmAction({
+      title: 'Vaciar conversación',
+      message: '¿Deseas borrar el historial actual de preguntas con el Asistente Académico?',
+      confirmLabel: 'Vaciar historial',
+      variant: 'danger'
+    });
+    if (!ok) return;
+    await withButtonLoading(clearBtn, async () => {
+      try {
+        const data = await apiFetch('/api/assistant/messages', { method: 'DELETE' });
+        renderMessages(data.messages || []);
+      } catch {
+        // Ignorar
+      }
+    });
   });
 
   form.addEventListener('submit', (e) => {

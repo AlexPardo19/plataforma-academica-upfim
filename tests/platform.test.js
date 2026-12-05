@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createAppServer } from '../server/index.js';
-import { addCalendarDays, getLocalDateString, getLocalDateTimeString } from '../server/db.js';
+import {
+  addCalendarDays,
+  getLocalDateString,
+  getLocalDateTimeString,
+  purgeExpiredArtifacts
+} from '../server/db.js';
 import { evaluateDailyStreak } from '../server/streak.js';
 
 const TZ = 'America/Mexico_City';
@@ -620,6 +625,555 @@ test('BLINDAJE-02: Anti-escalación de rol, bloqueo por fuerza bruta, aislamient
       body: { email: 'carlos.mendez@upfim.edu.mx', password: 'Demo1234!' }
     });
     assert.equal(lockedEvenCorrect.status, 423);
+  } finally {
+    await app.close();
+  }
+});
+
+test('CLASSROOM-01: Publicación de actividad con archivo, entrega, descarga segura, devolución, calificación, comentarios y libro de calificaciones', async () => {
+  const app = await startTestServer();
+  try {
+    const teacherLogin = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'daniel.hernandez@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const teacherToken = teacherLogin.data.token;
+
+    const studentLogin = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'estudiante@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const studentToken = studentLogin.data.token;
+    const studentId = studentLogin.data.user.id;
+
+    // 1. Docente consulta sus materias y sube guía adjunta
+    const subsRes = await app.api('/api/teacher/subjects', { token: teacherToken });
+    const subTi701 = subsRes.data.subjects.find((s) => s.code === 'TI-701');
+    assert.ok(subTi701);
+
+    const guideContent = 'Instrucciones detalladas para la practica de Classroom UPFIM.';
+    const guideUpload = await app.api('/api/classroom/uploads', {
+      method: 'POST',
+      token: teacherToken,
+      body: {
+        fileName: 'guia_practica.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from(guideContent, 'utf8').toString('base64')
+      }
+    });
+    assert.equal(guideUpload.status, 201);
+    const guideAttId = guideUpload.data.attachment.id;
+
+    // 2. Docente publica actividad y anuncio en tablón
+    const tomorrow = addCalendarDays(getLocalDateString(TZ), 1);
+    const createAsg = await app.api('/api/classroom/assignments', {
+      method: 'POST',
+      token: teacherToken,
+      body: {
+        subjectId: subTi701.id,
+        title: 'Proyecto Integrador Fase 1',
+        instructions: 'Adjunta el archivo con diagrama y reporte técnico.',
+        topic: 'Unidad 3 · Integración',
+        dueAt: `${tomorrow}T23:59`,
+        maxScore: 100,
+        allowLate: true,
+        attachmentIds: [guideAttId]
+      }
+    });
+    assert.equal(createAsg.status, 201);
+    const asgId = createAsg.data.assignment.id;
+    assert.equal(createAsg.data.assignment.attachments.length, 1);
+
+    const createAnn = await app.api('/api/classroom/announcements', {
+      method: 'POST',
+      token: teacherToken,
+      body: {
+        subjectId: subTi701.id,
+        title: 'Aviso de entrega Fase 1',
+        content: 'Recuerden revisar la guía adjunta antes de subir su archivo.',
+        pinned: true
+      }
+    });
+    assert.equal(createAnn.status, 201);
+
+    // 3. Estudiante consulta actividades y descarga la guía del docente con cabeceras seguras
+    const stList = await app.api('/api/classroom/assignments', { token: studentToken });
+    assert.equal(stList.status, 200);
+    assert.ok(stList.data.assignments.some((a) => a.id === asgId));
+
+    const dlGuide = await fetch(`${app.baseUrl}/api/classroom/attachments/${guideAttId}/download`, {
+      headers: { Authorization: `Bearer ${studentToken}` }
+    });
+    assert.equal(dlGuide.status, 200);
+    assert.match(dlGuide.headers.get('content-disposition') || '', /^attachment;/);
+    assert.equal(dlGuide.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(await dlGuide.text(), guideContent);
+
+    // 4. Estudiante sube archivo de entrega y envía su trabajo (+30 pts de racha)
+    const studentWorkText = 'Reporte completo de arquitectura y casos de prueba - Heidy.';
+    const stUpload = await app.api('/api/classroom/uploads', {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        fileName: 'entrega_fase1_heidy.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from(studentWorkText, 'utf8').toString('base64')
+      }
+    });
+    assert.equal(stUpload.status, 201);
+    const stAttId = stUpload.data.attachment.id;
+
+    const submitRes = await app.api(`/api/classroom/assignments/${asgId}/submit`, {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        studentComment: 'Adjunto mi archivo para revisión.',
+        attachmentIds: [stAttId]
+      }
+    });
+    assert.equal(submitRes.status, 200);
+    assert.equal(submitRes.data.submission.status, 'submitted');
+    assert.equal(submitRes.data.pointsDelta, 30);
+
+    // 5. Docente consulta entregas, descarga el archivo del estudiante, devuelve y luego califica con 95
+    const tDetail = await app.api(`/api/classroom/assignments/${asgId}`, { token: teacherToken });
+    assert.equal(tDetail.status, 200);
+    const studentEntry = tDetail.data.roster.find((r) => r.student.id === studentId);
+    assert.ok(studentEntry);
+    assert.equal(studentEntry.submission.attachments.length, 1);
+
+    const dlSub = await fetch(`${app.baseUrl}/api/classroom/attachments/${stAttId}/download`, {
+      headers: { Authorization: `Bearer ${teacherToken}` }
+    });
+    assert.equal(dlSub.status, 200);
+    assert.equal(await dlSub.text(), studentWorkText);
+
+    const returnRes = await app.api(`/api/classroom/assignments/${asgId}/grade`, {
+      method: 'POST',
+      token: teacherToken,
+      body: {
+        studentId,
+        score: null,
+        teacherFeedback: 'Agrega las conclusiones al final del documento.',
+        action: 'return'
+      }
+    });
+    assert.equal(returnRes.status, 200);
+    assert.equal(returnRes.data.submission.status, 'returned');
+
+    // Estudiante vuelve a entregar sin duplicar puntos
+    const resubmitRes = await app.api(`/api/classroom/assignments/${asgId}/submit`, {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        studentComment: 'Listo, agregué las conclusiones.',
+        keepAttachmentIds: [stAttId]
+      }
+    });
+    assert.equal(resubmitRes.status, 200);
+    assert.equal(resubmitRes.data.pointsDelta, 0);
+
+    const gradeRes = await app.api(`/api/classroom/assignments/${asgId}/grade`, {
+      method: 'POST',
+      token: teacherToken,
+      body: {
+        studentId,
+        score: 95,
+        teacherFeedback: 'Excelente corrección y presentación.',
+        action: 'grade'
+      }
+    });
+    assert.equal(gradeRes.status, 200);
+    assert.equal(gradeRes.data.submission.status, 'graded');
+    assert.equal(gradeRes.data.submission.score, 95);
+
+    // 6. Intercambio de comentarios privados en la entrega
+    const c1 = await app.api(`/api/classroom/assignments/${asgId}/comments`, {
+      method: 'POST',
+      token: studentToken,
+      body: { content: 'Muchas gracias por la retroalimentación.' }
+    });
+    assert.equal(c1.status, 201);
+
+    const c2 = await app.api(`/api/classroom/assignments/${asgId}/comments`, {
+      method: 'POST',
+      token: teacherToken,
+      body: { studentId, content: 'Con gusto, continúa así en la Fase 2.' }
+    });
+    assert.equal(c2.status, 201);
+
+    // 7. Libro de calificaciones para docente y estudiante
+    const tGradebook = await app.api(`/api/classroom/gradebook?groupId=${subTi701.groupId}`, {
+      token: teacherToken
+    });
+    assert.equal(tGradebook.status, 200);
+    const heidyRow = tGradebook.data.rows.find((r) => r.student.id === studentId);
+    assert.ok(heidyRow);
+    const cell = heidyRow.cells.find((c) => c.assignmentId === asgId);
+    assert.equal(cell.score, 95);
+
+    const stGradebook = await app.api('/api/classroom/gradebook', { token: studentToken });
+    assert.equal(stGradebook.status, 200);
+    const stItem = stGradebook.data.items.find((it) => it.assignmentId === asgId);
+    assert.equal(stItem.score, 95);
+    assert.equal(stItem.percent, 95);
+  } finally {
+    await app.close();
+  }
+});
+
+test('CLASSROOM-02: Blindaje de archivos (bloqueo de ejecutables), límite de calificación, aislamiento anti-IDOR y cierre tardío', async () => {
+  const app = await startTestServer();
+  try {
+    const teacherLogin = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'daniel.hernandez@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const teacherToken = teacherLogin.data.token;
+
+    const heidyLogin = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'estudiante@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const heidyToken = heidyLogin.data.token;
+    const heidyId = heidyLogin.data.user.id;
+
+    const ivonneLogin = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'ivonne.andrade@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const ivonneToken = ivonneLogin.data.token;
+
+    const carlosLogin = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'carlos.mendez@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const carlosToken = carlosLogin.data.token; // Grupo 4° B
+
+    // 1. Bloqueo de subida de archivos ejecutables (.exe, .sh)
+    for (const badName of ['payload.exe', 'script.sh']) {
+      const badUpload = await app.api('/api/classroom/uploads', {
+        method: 'POST',
+        token: heidyToken,
+        body: {
+          fileName: badName,
+          mimeType: 'application/octet-stream',
+          contentBase64: Buffer.from('echo test', 'utf8').toString('base64')
+        }
+      });
+      assert.equal(badUpload.status, 400);
+    }
+
+    // Obtener actividad sembrada de 7TIDG2 y su archivo guía / entrega de Ivonne
+    const heidyAsgs = await app.api('/api/classroom/assignments', { token: heidyToken });
+    const asg7 = heidyAsgs.data.assignments.find((a) => a.attachments.length > 0);
+    assert.ok(asg7);
+    const guideAttId = asg7.attachments[0].id;
+
+    // Obtener archivo de entrega de Ivonne en 7TIDG2
+    const ivonneSubAtt = app.db
+      .prepare("SELECT id FROM classroom_attachments WHERE parent_type = 'submission' AND original_name = 'entrega_raci_ivonne.txt'")
+      .get();
+    assert.ok(ivonneSubAtt);
+
+    // 2. Bloqueo de calificación mayor a maxScore
+    const overGrade = await app.api(`/api/classroom/assignments/${asg7.id}/grade`, {
+      method: 'POST',
+      token: teacherToken,
+      body: {
+        studentId: heidyId,
+        score: asg7.maxScore + 25,
+        teacherFeedback: 'Puntaje fuera de rango',
+        action: 'grade'
+      }
+    });
+    assert.equal(overGrade.status, 400);
+
+    // 3. Aislamiento anti-IDOR: Carlos (4° B) no puede ver, entregar, comentar ni descargar archivos de 7TIDG2
+    const idorDetail = await app.api(`/api/classroom/assignments/${asg7.id}`, { token: carlosToken });
+    assert.equal(idorDetail.status, 403);
+
+    const idorSubmit = await app.api(`/api/classroom/assignments/${asg7.id}/submit`, {
+      method: 'POST',
+      token: carlosToken,
+      body: { studentComment: 'Intento entrega cruzada' }
+    });
+    assert.equal(idorSubmit.status, 403);
+
+    const idorComment = await app.api(`/api/classroom/assignments/${asg7.id}/comments`, {
+      method: 'POST',
+      token: carlosToken,
+      body: { content: 'Intento comentario cruzado' }
+    });
+    assert.equal(idorComment.status, 403);
+
+    const idorDlGuide = await fetch(`${app.baseUrl}/api/classroom/attachments/${guideAttId}/download`, {
+      headers: { Authorization: `Bearer ${carlosToken}` }
+    });
+    assert.equal(idorDlGuide.status, 403);
+
+    // Tampoco Heidy (del mismo grupo 7TIDG2) puede descargar la entrega privada de Ivonne
+    const peerDlSub = await fetch(`${app.baseUrl}/api/classroom/attachments/${ivonneSubAtt.id}/download`, {
+      headers: { Authorization: `Bearer ${heidyToken}` }
+    });
+    assert.equal(peerDlSub.status, 403);
+
+    // Ivonne sí puede descargar su propio archivo de entrega
+    const ownDlSub = await fetch(`${app.baseUrl}/api/classroom/attachments/${ivonneSubAtt.id}/download`, {
+      headers: { Authorization: `Bearer ${ivonneToken}` }
+    });
+    assert.equal(ownDlSub.status, 200);
+
+    // 4. Bloqueo de entrega tardía cuando allowLate = false
+    const subsRes = await app.api('/api/teacher/subjects', { token: teacherToken });
+    const subTi701 = subsRes.data.subjects.find((s) => s.code === 'TI-701');
+    const pastIso = getLocalDateTimeString(TZ, new Date(Date.now() - 2 * 3600 * 1000));
+    const strictAsgId = Number(
+      app.db
+        .prepare(
+          `INSERT INTO assignments (
+             subject_id, group_id, teacher_id, title, instructions, topic,
+             due_at, max_score, allow_late, reference_url, created_at, updated_at
+           ) VALUES (?, ?, ?, 'Actividad cierre estricto', 'Sin entregas tardias', 'Unidad 1', ?, 100, 0, '', ?, ?)`
+        )
+        .run(subTi701.id, subTi701.groupId, teacherLogin.data.user.id, pastIso, new Date().toISOString(), new Date().toISOString())
+        .lastInsertRowid
+    );
+
+    const lateAttempt = await app.api(`/api/classroom/assignments/${strictAsgId}/submit`, {
+      method: 'POST',
+      token: heidyToken,
+      body: { studentComment: 'Entregando tarde' }
+    });
+    assert.equal(lateAttempt.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('BLINDAJE-03: Anti-CSRF estricto sin Origin, bloqueo de token maestro en SSE URL, Magic Bytes, anti-farming cross-day y CRUD docente', async () => {
+  const app = await startTestServer({ teacherAccessCode: 'CLAVE-DOCENTE-2026' });
+  try {
+    // 1. Petición estática con URI malformada retorna 400 sin derribar el servidor
+    const badUriRes = await fetch(`${app.baseUrl}/%E0%A4%A`);
+    assert.equal(badUriRes.status, 400);
+
+    const health = await app.api('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(typeof health.data.demoMode, 'boolean');
+
+    // 2. Login capturando Cookie HttpOnly para validar anti-CSRF estricto
+    const loginResp = await fetch(`${app.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Client-Timezone': TZ },
+      body: JSON.stringify({ email: 'estudiante@upfim.edu.mx', password: 'Demo1234!' })
+    });
+    assert.equal(loginResp.status, 200);
+    const setCookie = loginResp.headers.get('set-cookie') || '';
+    const cookiePair = setCookie.split(';')[0];
+    assert.match(cookiePair, /^upfim_sid=/);
+    const loginJson = await loginResp.json();
+    const studentToken = loginJson.token;
+
+    // Mutación autenticada por cookie SIN cabecera Origin ni Referer -> bloqueada (403 CSRF_BLOCKED)
+    const csrfNoOrigin = await fetch(`${app.baseUrl}/api/profile/tutorial`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ completed: true })
+    });
+    assert.equal(csrfNoOrigin.status, 403);
+    const csrfData = await csrfNoOrigin.json();
+    assert.equal(csrfData.code, 'CSRF_BLOCKED');
+
+    // Mutación con Sec-Fetch-Site: cross-site -> bloqueada (403)
+    const csrfCrossSite = await fetch(`${app.baseUrl}/api/profile/tutorial`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        Origin: app.baseUrl,
+        'Sec-Fetch-Site': 'cross-site',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ completed: true })
+    });
+    assert.equal(csrfCrossSite.status, 403);
+
+    // Mutación con Cookie + Origin válido del mismo host -> permitida (200)
+    const csrfValidOrigin = await fetch(`${app.baseUrl}/api/profile/tutorial`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        Origin: app.baseUrl,
+        'Sec-Fetch-Site': 'same-origin',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ completed: true })
+    });
+    assert.equal(csrfValidOrigin.status, 200);
+
+    // 3. Bloqueo de exposición del Bearer token maestro en query string de SSE (/api/events?token=...)
+    const sseQueryLeak = await fetch(`${app.baseUrl}/api/events?token=${encodeURIComponent(studentToken)}`);
+    assert.equal(sseQueryLeak.status, 401);
+    const sseLeakData = await sseQueryLeak.json();
+    assert.equal(sseLeakData.code, 'QUERY_TOKEN_FORBIDDEN');
+
+    // 4. Inspección de firmas binarias (Magic Bytes): bloqueo de ejecutable MZ disfrazado de .pdf o .txt
+    const fakePdfExe = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(32, 0x90)]);
+    const spoofedPdf = await app.api('/api/classroom/uploads', {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        fileName: 'reporte_disfrazado.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: fakePdfExe.toString('base64')
+      }
+    });
+    assert.equal(spoofedPdf.status, 400);
+
+    const invalidPdfText = await app.api('/api/classroom/uploads', {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        fileName: 'falso.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: Buffer.from('Esto no es un PDF real', 'utf8').toString('base64')
+      }
+    });
+    assert.equal(invalidPdfText.status, 400);
+
+    const validPdf = await app.api('/api/classroom/uploads', {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        fileName: 'documento_real.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF', 'utf8').toString('base64')
+      }
+    });
+    assert.equal(validPdf.status, 201);
+    const stagedId = validPdf.data.attachment.id;
+
+    // Eliminación explícita de archivo staged y purga automática de adjuntos huérfanos antiguos
+    const delStaged = await app.api(`/api/classroom/uploads/${stagedId}`, {
+      method: 'DELETE',
+      token: studentToken
+    });
+    assert.equal(delStaged.status, 200);
+
+    const orphanUpload = await app.api('/api/classroom/uploads', {
+      method: 'POST',
+      token: studentToken,
+      body: {
+        fileName: 'temporal_huerfano.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from('Archivo temporal abandonado', 'utf8').toString('base64')
+      }
+    });
+    assert.equal(orphanUpload.status, 201);
+    const orphanId = orphanUpload.data.attachment.id;
+    const oldIso = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+    app.db.prepare('UPDATE classroom_attachments SET created_at = ? WHERE id = ?').run(oldIso, orphanId);
+    purgeExpiredArtifacts(app.db, Date.now());
+    const orphanRow = app.db.prepare('SELECT id FROM classroom_attachments WHERE id = ?').get(orphanId);
+    assert.equal(orphanRow, undefined);
+
+    // 5. Anti-exploit cross-day en Classroom: anular entrega de días previos también revierte sus puntos
+    const asgList = await app.api('/api/classroom/assignments', { token: studentToken });
+    const pendingAsg = asgList.data.assignments.find((a) => a.effectiveStatus === 'pending');
+    assert.ok(pendingAsg);
+
+    const subOk = await app.api(`/api/classroom/assignments/${pendingAsg.id}/submit`, {
+      method: 'POST',
+      token: studentToken,
+      body: { studentComment: 'Entrega puntual' }
+    });
+    assert.equal(subOk.status, 200);
+    assert.equal(subOk.data.pointsDelta, 30);
+    const ptsAfterSubmit = subOk.data.streakPoints;
+
+    // Simular que la entrega ocurrió ayer y verificar que /unsubmit revierte los 30 pts igualmente
+    const yesterday = addCalendarDays(getLocalDateString(TZ), -1);
+    app.db
+      .prepare('UPDATE submissions SET submitted_at = ? WHERE id = ?')
+      .run(`${yesterday}T18:00`, subOk.data.submission.id);
+
+    const unsubCrossDay = await app.api(`/api/classroom/assignments/${pendingAsg.id}/unsubmit`, {
+      method: 'POST',
+      token: studentToken
+    });
+    assert.equal(unsubCrossDay.status, 200);
+    assert.equal(unsubCrossDay.data.pointsDelta, -30);
+    assert.equal(unsubCrossDay.data.streakPoints, ptsAfterSubmit - 30);
+
+    // 6. CRUD completo de materias y horarios del docente + aislamiento de bitácora entre docentes
+    const teacher1 = await app.api('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'daniel.hernandez@upfim.edu.mx', password: 'Demo1234!' }
+    });
+    const t1Token = teacher1.data.token;
+
+    const teacher2 = await app.api('/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Prof. Roberto Silva',
+        email: 'roberto.silva@upfim.edu.mx',
+        password: 'ClaveDocente9',
+        role: 'teacher',
+        teacherCode: 'CLAVE-DOCENTE-2026'
+      }
+    });
+    assert.equal(teacher2.status, 201);
+    const t2Token = teacher2.data.token;
+
+    // El docente 2 no debe ver eventos privados del docente 1 en /api/security/audit
+    const t2Audit = await app.api('/api/security/audit', { token: t2Token });
+    assert.equal(t2Audit.status, 200);
+    assert.ok(!t2Audit.data.logs.some((l) => l.userId === teacher1.data.user.id));
+
+    const newSub = await app.api('/api/teacher/subjects', {
+      method: 'POST',
+      token: t1Token,
+      body: { code: 'TI-799', name: 'Tópicos Selectos', groupId: 1, weeklyHours: 3, color: '#7c3aed' }
+    });
+    assert.equal(newSub.status, 201);
+    const createdSubId = newSub.data.subject.id;
+
+    const newSch = await app.api('/api/teacher/schedule', {
+      method: 'POST',
+      token: t1Token,
+      body: {
+        subjectId: createdSubId,
+        dayOfWeek: 5,
+        startTime: '15:00',
+        endTime: '17:00',
+        classroom: 'Lab 4',
+        building: 'Edificio C'
+      }
+    });
+    assert.equal(newSch.status, 201);
+    const createdSchId = newSch.data.block.id;
+
+    // Otro docente no puede eliminar horarios ni materias ajenas
+    const forbidDelSch = await app.api(`/api/teacher/schedule/${createdSchId}`, {
+      method: 'DELETE',
+      token: t2Token
+    });
+    assert.equal(forbidDelSch.status, 403);
+
+    const okDelSch = await app.api(`/api/teacher/schedule/${createdSchId}`, {
+      method: 'DELETE',
+      token: t1Token
+    });
+    assert.equal(okDelSch.status, 200);
+
+    const okDelSub = await app.api(`/api/teacher/subjects/${createdSubId}`, {
+      method: 'DELETE',
+      token: t1Token
+    });
+    assert.equal(okDelSub.status, 200);
   } finally {
     await app.close();
   }

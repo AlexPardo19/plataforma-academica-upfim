@@ -54,8 +54,11 @@ export function createDataVault({ secretKey, keyFilePath } = {}) {
       } catch {
         // Ignorado en sistemas de archivos que no soportan chmod POSIX
       }
-    } catch {
-      rawSecret = 'upfim-ephemeral-fallback-key';
+    } catch (err) {
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error(`No se pudo inicializar la llave maestra de cifrado: ${err.message}`);
+      }
+      rawSecret = crypto.randomBytes(32).toString('hex');
     }
   }
 
@@ -275,6 +278,123 @@ export function createRateLimiter() {
   return { check, reset };
 }
 
+const TEXT_CODE_EXTENSIONS = new Set([
+  '.txt',
+  '.md',
+  '.csv',
+  '.json',
+  '.js',
+  '.py',
+  '.html',
+  '.css',
+  '.sql',
+  '.java',
+  '.cpp',
+  '.c'
+]);
+
+/**
+ * Inspecciona la firma binaria (magic bytes) del archivo subido para impedir
+ * que ejecutables (PE/MZ, ELF, Mach-O) se disfracen con extensión permitida (.pdf, .png, .txt, etc.).
+ */
+export function validateUploadedFileContent(ext, buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { ok: false, error: 'Archivo vacío o inválido.' };
+  }
+
+  // Bloqueo universal de encabezados ejecutables nativos (PE/MZ, ELF, Mach-O)
+  if (buffer.length >= 2 && buffer[0] === 0x4d && buffer[1] === 0x5a) {
+    return { ok: false, error: 'Se detectó un ejecutable binario (PE/MZ) no permitido.' };
+  }
+  if (
+    buffer.length >= 4 &&
+    buffer[0] === 0x7f &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0x4c &&
+    buffer[3] === 0x46
+  ) {
+    return { ok: false, error: 'Se detectó un binario ejecutable (ELF) no permitido.' };
+  }
+  if (buffer.length >= 4) {
+    const magic32 = buffer.readUInt32BE(0);
+    if (
+      magic32 === 0xfeedface ||
+      magic32 === 0xfeedfacf ||
+      magic32 === 0xcefaedfe ||
+      magic32 === 0xcffaedfe
+    ) {
+      return { ok: false, error: 'Se detectó un binario ejecutable (Mach-O) no permitido.' };
+    }
+  }
+
+  const cleanExt = String(ext || '').toLowerCase();
+
+  if (TEXT_CODE_EXTENSIONS.has(cleanExt)) {
+    if (buffer.includes(0x00)) {
+      return {
+        ok: false,
+        error: 'El archivo de texto o código contiene bytes binarios nulos no válidos.'
+      };
+    }
+    return { ok: true };
+  }
+
+  if (cleanExt === '.pdf') {
+    if (buffer.length < 5 || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return { ok: false, error: 'El archivo no posee una firma PDF válida (%PDF-).' };
+    }
+    return { ok: true };
+  }
+
+  if (cleanExt === '.png') {
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (buffer.length < 8 || !buffer.subarray(0, 8).equals(pngSig)) {
+      return { ok: false, error: 'El archivo no corresponde a una imagen PNG válida.' };
+    }
+    return { ok: true };
+  }
+
+  if (cleanExt === '.jpg' || cleanExt === '.jpeg') {
+    if (buffer.length < 3 || buffer[0] !== 0xff || buffer[1] !== 0xd8 || buffer[2] !== 0xff) {
+      return { ok: false, error: 'El archivo no corresponde a una imagen JPEG válida.' };
+    }
+    return { ok: true };
+  }
+
+  if (cleanExt === '.webp') {
+    if (
+      buffer.length < 12 ||
+      buffer.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+      buffer.subarray(8, 12).toString('ascii') !== 'WEBP'
+    ) {
+      return { ok: false, error: 'El archivo no corresponde a una imagen WEBP válida.' };
+    }
+    return { ok: true };
+  }
+
+  if (cleanExt === '.zip' || cleanExt === '.docx' || cleanExt === '.xlsx' || cleanExt === '.pptx') {
+    const isPkZip =
+      buffer.length >= 4 &&
+      buffer[0] === 0x50 &&
+      buffer[1] === 0x4b &&
+      ((buffer[2] === 0x03 && buffer[3] === 0x04) || (buffer[2] === 0x05 && buffer[3] === 0x06));
+    if (!isPkZip) {
+      return { ok: false, error: `El archivo ${cleanExt} no tiene una estructura comprimida OpenXML/ZIP válida.` };
+    }
+    return { ok: true };
+  }
+
+  if (cleanExt === '.doc' || cleanExt === '.xls' || cleanExt === '.ppt') {
+    const oleSig = Buffer.from([0xd0, 0xcf, 0x11, 0xe0]);
+    if (buffer.length < 4 || !buffer.subarray(0, 4).equals(oleSig)) {
+      return { ok: false, error: `El archivo ${cleanExt} no tiene una firma de documento Office válida.` };
+    }
+    return { ok: true };
+  }
+
+  return { ok: true };
+}
+
 /**
  * Cabeceras HTTP de defensa en profundidad para todas las respuestas del servidor.
  */
@@ -286,7 +406,9 @@ export function getSecurityHeaders() {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'same-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
-    'Cross-Origin-Opener-Policy': 'same-origin'
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'X-Permitted-Cross-Domain-Policies': 'none'
   };
 }
 
