@@ -860,13 +860,27 @@ export async function handleClassroomApi(ctx) {
         };
       });
 
-      const filtered = enrichedAll.filter((item) => {
-        if (statusParam === 'all' || !statusParam) return true;
-        if (statusParam === 'pending') {
-          return item.effectiveStatus === 'pending' || item.effectiveStatus === 'returned';
+      const statusRank = (it) => {
+        if (it.effectiveStatus === 'pending' || it.effectiveStatus === 'returned') {
+          return it.isOverdue ? 1 : 0;
         }
-        return item.effectiveStatus === statusParam;
-      });
+        return 2;
+      };
+
+      const filtered = enrichedAll
+        .filter((item) => {
+          if (statusParam === 'all' || !statusParam) return true;
+          if (statusParam === 'pending') {
+            return item.effectiveStatus === 'pending' || item.effectiveStatus === 'returned';
+          }
+          return item.effectiveStatus === statusParam;
+        })
+        .sort((a, b) => {
+          const rA = statusRank(a);
+          const rB = statusRank(b);
+          if (rA !== rB) return rA - rB;
+          return b.id - a.id;
+        });
 
       const subjects = getClassroomSubjectsForGroup(db, auth.user.groupId);
 
@@ -918,7 +932,7 @@ export async function handleClassroomApi(ctx) {
          JOIN subjects s ON s.id = a.subject_id
          JOIN groups g ON g.id = a.group_id
          WHERE ${conditions.join(' AND ')}
-         ORDER BY a.due_at ASC, a.id DESC`
+         ORDER BY a.id DESC`
       )
       .all(...params);
 
@@ -1796,7 +1810,7 @@ export async function handleClassroomApi(ctx) {
          FROM groups g
          JOIN subjects s ON s.group_id = g.id
          WHERE s.teacher_id = ?
-         ORDER BY g.name ASC`
+         ORDER BY g.id ASC`
       )
       .all(auth.user.id);
 

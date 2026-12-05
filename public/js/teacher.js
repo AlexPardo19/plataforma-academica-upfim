@@ -66,9 +66,9 @@ async function loadGroupsAndStudents() {
           <button type="button" class="group-pill-card ${g.id === selectedGroupId ? 'active' : ''}" data-group-id="${g.id}">
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <strong>Grupo ${escapeHtml(g.name)}</strong>
-              <span class="chip-mini">${Number(g.completionRate)}% entrega</span>
+              <span class="chip-mini">${Number(g.completionRate)}% avance</span>
             </div>
-            <div class="small-text muted" style="margin-top:3px;">${Number(g.studentCount)} alumnos · ${Number(g.completedTasks)}/${Number(g.totalTasks)} tareas</div>
+            <div class="small-text muted" style="margin-top:3px;">${Number(g.studentCount)} alumnos · ${Number(g.classroomAssignmentsCount || 0)} act. de clase · ${Number(g.completedTasks)}/${Number(g.totalTasks)} agenda</div>
             <div class="progress-bar"><div class="progress-fill" style="width:${Math.min(100, Math.max(0, Number(g.completionRate)))}%"></div></div>
           </button>
         `
@@ -90,10 +90,12 @@ async function loadGroupsAndStudents() {
               <div class="card" style="padding:14px; border-color:${s.id === selectedStudentId ? 'var(--primary)' : 'var(--border)'}">
                 <strong>${escapeHtml(s.name)}</strong>
                 <div class="small-text muted">${escapeHtml(s.email)}</div>
-                <div class="student-stat-line">
+                <div class="student-stat-line" style="flex-wrap:wrap; row-gap:4px;">
                   <span class="student-stat-chip">${iconSvg('flame', { size: 13 })}<span><strong>${Number(s.streakDays)}d</strong> racha</span></span>
                   <span>·</span>
-                  <span>Avance: <strong>${Number(s.completionRate)}%</strong> (${Number(s.completedTasks)}/${Number(s.totalTasks)})</span>
+                  <span>Clase: <strong>${Number(s.classroomCompleted || 0)}/${Number(s.classroomTotal || 0)}</strong></span>
+                  <span>·</span>
+                  <span>Agenda: <strong>${Number(s.completedTasks)}/${Number(s.totalTasks)}</strong></span>
                 </div>
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
                   <button type="button" class="btn secondary small" data-inspect-student="${s.id}">Ver expediente</button>
@@ -114,15 +116,54 @@ async function loadGroupsAndStudents() {
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
               <div>
                 <h4 style="margin:0; font-size:0.98rem;">Expediente de ${escapeHtml(studentDetail.student.name)}</h4>
-                <small class="muted">Modo de exclusiva consulta: sin asignación ni calificación de tareas.</small>
+                <small class="muted">Entregas de trabajos de clase y actividades registradas en su agenda personal.</small>
               </div>
               <button type="button" class="btn primary small" data-chat-student="${studentDetail.student.id}">
                 ${iconSvg('message', { size: 14 })}<span>Enviar mensaje privado</span>
               </button>
             </div>
             ${
+              studentDetail.classroomAssignments?.length
+                ? `
+              <div style="margin-bottom:16px;">
+                <span class="field-caption">Trabajos de clase del grupo (${studentDetail.classroomAssignments.length})</span>
+                <div class="cards-3">
+                  ${studentDetail.classroomAssignments
+                    .map((ca) => {
+                      const safeColor = sanitizeHexColor(ca.subject_color);
+                      const isDone = ca.status === 'submitted' || ca.status === 'graded';
+                      const statusText =
+                        ca.status === 'graded'
+                          ? `Calificada (${ca.score ?? '—'}/${ca.maxScore})`
+                          : ca.status === 'submitted'
+                            ? 'Entregada'
+                            : ca.status === 'returned'
+                              ? 'Devuelta'
+                              : 'Pendiente';
+                      return `
+                    <article class="task-card ${isDone ? 'completed' : ''}" style="border-left-color:${safeColor}">
+                      <div class="task-title">${escapeHtml(ca.title)}</div>
+                      <div class="task-badges">
+                        <span class="subject-tag" style="background:${safeColor}">${escapeHtml(ca.subject_name)}</span>
+                        <span class="chip-mini">Clase</span>
+                      </div>
+                      <div class="task-meta">
+                        <span>Límite: ${escapeHtml(ca.due_at.replace('T', ' '))}</span>
+                        <span class="status-inline ${isDone ? 'done' : 'pending'}">${escapeHtml(statusText)}</span>
+                      </div>
+                    </article>
+                  `;
+                    })
+                    .join('')}
+                </div>
+              </div>
+            `
+                : ''
+            }
+            <span class="field-caption">Agenda personal del estudiante (${studentDetail.tasks.length})</span>
+            ${
               studentDetail.tasks.length === 0
-                ? '<div class="muted small-text">Este estudiante aún no ha registrado tareas.</div>'
+                ? '<div class="muted small-text">Este estudiante aún no ha registrado tareas personales.</div>'
                 : `
               <div class="cards-3">
                 ${studentDetail.tasks

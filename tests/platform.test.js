@@ -1174,6 +1174,37 @@ test('BLINDAJE-03: Anti-CSRF estricto sin Origin, bloqueo de token maestro en SS
       token: t1Token
     });
     assert.equal(okDelSub.status, 200);
+
+    // 7. Orden por defecto (7TIDG2 primero), actividades nuevas al inicio (#1) y sincronización con Agenda Grupos
+    const tSubjectsOrdered = await app.api('/api/teacher/subjects', { token: t1Token });
+    assert.equal(tSubjectsOrdered.data.subjects[0].groupName, '7TIDG2');
+
+    const tomorrow = addCalendarDays(getLocalDateString(TZ), 1);
+    const pubTop = await app.api('/api/classroom/assignments', {
+      method: 'POST',
+      token: t1Token,
+      body: {
+        subjectId: tSubjectsOrdered.data.subjects[0].id,
+        title: 'Actividad Reciente Visible Arriba',
+        instructions: 'Verificar visibilidad inmediata en tablero y expediente.',
+        topic: 'Unidad 4',
+        dueAt: `${tomorrow}T23:59`,
+        maxScore: 100
+      }
+    });
+    assert.equal(pubTop.status, 201);
+    const newAsgId = pubTop.data.assignment.id;
+
+    const teacherAsgList = await app.api('/api/classroom/assignments', { token: t1Token });
+    assert.equal(teacherAsgList.data.assignments[0].id, newAsgId);
+
+    const studentAsgList = await app.api('/api/classroom/assignments', { token: studentToken });
+    assert.equal(studentAsgList.data.assignments[0].id, newAsgId);
+
+    const heidyId = loginJson.user.id;
+    const heidyDossier = await app.api(`/api/teacher/students/${heidyId}/tasks`, { token: t1Token });
+    assert.equal(heidyDossier.status, 200);
+    assert.ok(heidyDossier.data.classroomAssignments.some((a) => a.id === newAsgId));
   } finally {
     await app.close();
   }

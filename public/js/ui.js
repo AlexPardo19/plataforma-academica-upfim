@@ -241,6 +241,15 @@ export function enhanceSelect(selectEl) {
     }
   });
 
+  const parentLabel = selectEl.closest('label');
+  if (parentLabel) {
+    parentLabel.addEventListener('click', (e) => {
+      if (e.target === trigger || trigger.contains(e.target)) return;
+      e.preventDefault();
+      openMenu();
+    });
+  }
+
   interceptInputProperty(selectEl, HTMLSelectElement.prototype, 'value', syncTrigger);
   interceptInputProperty(selectEl, HTMLSelectElement.prototype, 'selectedIndex', syncTrigger);
   interceptInputProperty(selectEl, HTMLSelectElement.prototype, 'disabled', syncTrigger);

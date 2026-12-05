@@ -9,6 +9,7 @@ import {
   sanitizeHexColor
 } from './api.js';
 import { iconSvg } from './icons.js';
+import { openStudentAssignmentModal } from './classroom.js';
 import { evaluateTaskAlerts, showToast } from './notifications.js';
 import { refreshStreakWidget } from './streak.js';
 import { focusTaskInTimer } from './timer.js';
@@ -86,7 +87,6 @@ async function loadStudentSubjects() {
 }
 
 function renderTaskCard(task) {
-  const prio = PRIORITY_META[task.priority] || PRIORITY_META.medium;
   const safeColor = sanitizeHexColor(task.subject_color);
   const dueTime = task.due_at.slice(11, 16);
   const dueDate = task.due_at.slice(0, 10);
@@ -94,6 +94,49 @@ function renderTaskCard(task) {
   const nowRef = serverNowLocal || getLocalDateTimeStr();
   const isOverdue = !task.completed && task.due_at < nowRef;
 
+  if (task._isClassroom) {
+    const statusLabel =
+      task.effectiveStatus === 'graded'
+        ? `Calificada${task.score !== null && task.score !== undefined ? ` · ${task.score}/${task.maxScore}` : ''}`
+        : task.effectiveStatus === 'submitted'
+          ? 'Entregada'
+          : task.effectiveStatus === 'returned'
+            ? 'Devuelta'
+            : 'Trabajo de clase';
+    return `
+      <article class="task-card ${task.completed ? 'completed' : ''} ${isOverdue ? 'overdue' : ''}" style="border-left-color:${safeColor}" data-classroom-card="${task.assignmentId}">
+        <div class="task-top">
+          <span style="color:var(--primary); display:inline-flex; margin-top:2px;">${iconSvg('fileText', { size: 15 })}</span>
+          <div class="task-title">${escapeHtml(task.title)}</div>
+        </div>
+        <div class="task-badges">
+          <button type="button" class="subject-tag" style="background:${safeColor}" data-filter-subject="${escapeHtml(task.subject_name)}">
+            ${escapeHtml(task.subject_name)}
+          </button>
+          <span class="chip-mini">${escapeHtml(statusLabel)}</span>
+          ${isOverdue ? `<span class="prio-tag prio-overdue">${iconSvg('alert', { size: 11 })}<span>Vencida</span></span>` : ''}
+        </div>
+        <div class="task-meta">
+          <span class="task-meta-time">${iconSvg('clock', { size: 13 })}<span>${escapeHtml(dueDate)} · ${escapeHtml(dueTime)}</span></span>
+          ${task.points_awarded > 0 ? `<span class="task-pts-pill">+${Number(task.points_awarded)} pts</span>` : `<span class="muted">${Number(task.maxScore || 100)} pts máx.</span>`}
+        </div>
+        ${
+          hasNotes
+            ? `<div class="task-notes hidden" id="notes-cls-${task.assignmentId}">${escapeHtml(task.description)}</div>`
+            : ''
+        }
+        <div class="task-actions">
+          ${hasNotes ? `<button type="button" class="mini-action" data-expand-notes="cls-${task.assignmentId}">${iconSvg('notes', { size: 12 })}<span>Indicaciones</span></button>` : ''}
+          ${!task.completed ? `<button type="button" class="mini-action" data-focus-title="${escapeHtml(task.title)}">${iconSvg('play', { size: 11 })}<span>Enfocar</span></button>` : ''}
+          <button type="button" class="mini-action" style="border-color:var(--primary); color:var(--primary);" data-open-classroom-asg="${task.assignmentId}">
+            ${iconSvg('externalLink', { size: 11 })}<span>${task.completed ? 'Ver entrega' : 'Entregar'}</span>
+          </button>
+        </div>
+      </article>
+    `;
+  }
+
+  const prio = PRIORITY_META[task.priority] || PRIORITY_META.medium;
   return `
     <article class="task-card ${task.completed ? 'completed' : ''} ${isOverdue ? 'overdue' : ''}" style="border-left-color:${safeColor}" data-task-id="${task.id}">
       <div class="task-top">
@@ -166,8 +209,20 @@ function attachCardEvents() {
 
   tasksContainer.querySelectorAll('[data-focus-task]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const task = cachedTasks.find((t) => t.id === Number(btn.dataset.focusTask));
+      const task = cachedTasks.find((t) => !t._isClassroom && t.id === Number(btn.dataset.focusTask));
       if (task) focusTaskInTimer(task.title);
+    });
+  });
+
+  tasksContainer.querySelectorAll('[data-focus-title]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.focusTitle) focusTaskInTimer(btn.dataset.focusTitle);
+    });
+  });
+
+  tasksContainer.querySelectorAll('[data-open-classroom-asg]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openStudentAssignmentModal(Number(btn.dataset.openClassroomAsg));
     });
   });
 
@@ -320,17 +375,76 @@ export async function loadStudentTasks(isLoginSummary = false, { reloadSubjects 
     if (historyMonth) params.set('month', historyMonth);
   }
 
-  const data = await apiFetch(`/api/tasks?${params.toString()}`);
+  const [data, clsData] = await Promise.all([
+    apiFetch(`/api/tasks?${params.toString()}`),
+    apiFetch('/api/classroom/assignments').catch(() => ({ assignments: [], summary: {} }))
+  ]);
   if (reqSeq !== latestTaskReqSeq) return;
-  cachedTasks = data.tasks || [];
+
+  const personalTasks = data.tasks || [];
+  const rawClassroom = clsData.assignments || [];
+  const lowerSearch = searchTerm.toLowerCase();
+
+  const mappedClassroom = rawClassroom
+    .map((a) => {
+      const isDone = a.effectiveStatus === 'submitted' || a.effectiveStatus === 'graded';
+      return {
+        _isClassroom: true,
+        assignmentId: a.id,
+        id: `cls-${a.id}`,
+        title: a.title,
+        subject_name: a.subjectName,
+        subject_color: a.subjectColor,
+        description: a.instructions || '',
+        due_at: a.dueAt,
+        priority: 'high',
+        completed: isDone ? 1 : 0,
+        completed_at: a.mySubmission?.submittedAt || null,
+        effectiveStatus: a.effectiveStatus,
+        score: a.mySubmission?.score ?? null,
+        maxScore: a.maxScore,
+        points_awarded: a.mySubmission?.pointsAwarded || 0
+      };
+    })
+    .filter((item) => {
+      if (filterSubject && filterSubject !== 'ALL' && item.subject_name !== filterSubject) {
+        return false;
+      }
+      if (lowerSearch) {
+        const hay = `${item.title} ${item.description} ${item.subject_name}`.toLowerCase();
+        if (!hay.includes(lowerSearch)) return false;
+      }
+      if (viewMode === 'history') {
+        if (!item.completed) return false;
+        if (historyMonth) {
+          const refMonth = String(item.completed_at || item.due_at).slice(0, 7);
+          if (refMonth !== historyMonth) return false;
+        }
+      }
+      return true;
+    });
+
+  cachedTasks = [...mappedClassroom, ...personalTasks].sort((a, b) => {
+    if (Boolean(a.completed) !== Boolean(b.completed)) {
+      return a.completed ? 1 : -1;
+    }
+    if (sortOrder === 'priority') {
+      const w = { high: 0, medium: 1, low: 2 };
+      const diff = (w[a.priority] ?? 1) - (w[b.priority] ?? 1);
+      if (diff !== 0) return diff;
+    }
+    return String(a.due_at).localeCompare(String(b.due_at));
+  });
+
   serverNowLocal = data.nowLocal || getLocalDateTimeStr();
+  const totalPending = Number(data.pendingCount ?? 0) + Number(clsData.summary?.pendingCount ?? 0);
   pendingCounterPill.classList.remove('hidden');
-  pendingBadge.textContent = String(data.pendingCount ?? 0);
+  pendingBadge.textContent = String(totalPending);
 
   renderTasksView();
 
   if (filterSubject === 'ALL' && !searchTerm && viewMode !== 'history') {
-    evaluateTaskAlerts(cachedTasks, isLoginSummary, serverNowLocal);
+    evaluateTaskAlerts(personalTasks, isLoginSummary, serverNowLocal);
   }
 }
 

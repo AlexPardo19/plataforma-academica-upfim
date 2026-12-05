@@ -1,8 +1,10 @@
 import {
+  addDaysToDateStr,
   apiDownloadBlob,
   apiFetch,
   escapeHtml,
   getLocalDateStr,
+  getLocalDateTimeStr,
   sanitizeHexColor,
   triggerBlobDownload
 } from './api.js';
@@ -49,6 +51,19 @@ let taNewAttachments = [];
 
 // Estado archivos en compositor tablón docente
 let annStagedAttachments = [];
+let onClassroomSubmissionChanged = () => {};
+
+export function setOnClassroomSubmissionChanged(cb) {
+  onClassroomSubmissionChanged = cb;
+}
+
+function getSmartDefaultDueAt() {
+  const nowDt = getLocalDateTimeStr();
+  const today = nowDt.slice(0, 10);
+  const hour = Number(nowDt.slice(11, 13) || 0);
+  const targetDay = hour >= 22 ? addDaysToDateStr(today, 1) : today;
+  return `${targetDay}T23:59`;
+}
 
 const studentSections = {
   classroom: document.getElementById('student-classroom-section'),
@@ -637,6 +652,7 @@ export async function openStudentAssignmentModal(assignmentId) {
         });
         await openStudentAssignmentModal(assignmentId);
         await loadStudentClassroom();
+        onClassroomSubmissionChanged();
       } catch (err) {
         alertEl.textContent = err.message;
         alertEl.classList.remove('hidden');
@@ -654,6 +670,7 @@ export async function openStudentAssignmentModal(assignmentId) {
         await refreshStreakWidget();
         await openStudentAssignmentModal(assignmentId);
         await loadStudentClassroom();
+        onClassroomSubmissionChanged();
       } catch (err) {
         alertEl.textContent = err.message;
         alertEl.classList.remove('hidden');
@@ -1265,11 +1282,17 @@ async function openTeacherAssignmentModal(asg = null) {
     taModalTitle.textContent = 'Nueva actividad de clase';
     taSubmitBtn.textContent = 'Publicar actividad';
     taEditId.value = '';
-    if (tCachedSubjects[0]) taSubject.value = String(tCachedSubjects[0].id);
+    const preferredSubject =
+      (tSelectedSubject !== 'ALL' &&
+        tCachedSubjects.find((s) => String(s.id) === String(tSelectedSubject))) ||
+      (tSelectedGroup !== 'ALL' &&
+        tCachedSubjects.find((s) => String(s.groupId) === String(tSelectedGroup))) ||
+      tCachedSubjects[0];
+    if (preferredSubject) taSubject.value = String(preferredSubject.id);
     taSubject.disabled = false;
     taTopic.value = 'General';
     taTitle.value = '';
-    taDue.value = `${getLocalDateStr()}T23:59`;
+    taDue.value = getSmartDefaultDueAt();
     taMaxScore.value = '100';
     taRefUrl.value = '';
     taAllowLate.checked = true;
@@ -1442,7 +1465,7 @@ export async function loadTeacherStream() {
     const submitBtn = annForm.querySelector('button[type="submit"]');
     await withButtonLoading(submitBtn, async () => {
       try {
-        await apiFetch('/api/classroom/announcements', {
+        const res = await apiFetch('/api/classroom/announcements', {
           method: 'POST',
           body: {
             subjectId: Number(document.getElementById('t-ann-subject').value),
@@ -1453,6 +1476,16 @@ export async function loadTeacherStream() {
           }
         });
         annStagedAttachments = [];
+        if (tStreamSubject !== 'ALL' && String(res.announcement?.subjectId) !== String(tStreamSubject)) {
+          tStreamSubject = 'ALL';
+        }
+        showToast({
+          title: 'Aviso publicado',
+          body: `Publicado en ${res.announcement?.subjectName || 'la asignatura'} (Grupo ${res.announcement?.groupName || ''}).`,
+          variant: 'success',
+          icon: 'megaphone',
+          autoCloseMs: 5000
+        });
         await loadTeacherStream();
       } catch (err) {
         alertBox.textContent = err.message;
@@ -1697,13 +1730,39 @@ export function initClassroomHandlers() {
     await withButtonLoading(taSubmitBtn, async () => {
       try {
         if (editId) {
-          await apiFetch(`/api/classroom/assignments/${editId}`, { method: 'PUT', body: payload });
+          const res = await apiFetch(`/api/classroom/assignments/${editId}`, { method: 'PUT', body: payload });
+          showToast({
+            title: 'Actividad actualizada',
+            body: `"${res.assignment?.title || payload.title}" se guardó correctamente.`,
+            variant: 'success',
+            icon: 'checkCircle',
+            autoCloseMs: 5000
+          });
         } else {
           const res = await apiFetch('/api/classroom/assignments', { method: 'POST', body: payload });
-          tSelectedAsgId = res.assignment?.id || tSelectedAsgId;
+          const created = res.assignment;
+          tSelectedAsgId = created?.id || tSelectedAsgId;
+          if (tSelectedSubject !== 'ALL' && String(created?.subjectId) !== String(tSelectedSubject)) {
+            tSelectedSubject = 'ALL';
+          }
+          if (tSelectedGroup !== 'ALL' && String(created?.groupId) !== String(tSelectedGroup)) {
+            tSelectedGroup = 'ALL';
+          }
+          showToast({
+            title: 'Actividad publicada',
+            body: `"${created?.title || payload.title}" ya está activa para Grupo ${created?.groupName || ''} (${created?.subjectName || ''}).`,
+            variant: 'success',
+            icon: 'checkCircle',
+            autoCloseMs: 6000
+          });
         }
         closeModal(taModal);
         await loadTeacherAssignments();
+        if (tSelectedAsgId) {
+          teacherAssignmentsTab
+            .querySelector(`[data-t-asg-id="${tSelectedAsgId}"]`)
+            ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
       } catch (err) {
         taError.textContent = err.message;
         taError.classList.remove('hidden');

@@ -217,7 +217,8 @@ function streamStaticTarget(target, contentType, res) {
   stream.on('open', () => {
     res.writeHead(200, {
       ...getSecurityHeaders(),
-      'Content-Type': contentType
+      'Content-Type': contentType,
+      'Cache-Control': 'no-cache'
     });
     stream.pipe(res);
   });
@@ -384,7 +385,7 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/groups') {
-        const groups = db.prepare('SELECT id, name, program FROM groups ORDER BY name ASC').all();
+        const groups = db.prepare('SELECT id, name, program FROM groups ORDER BY id ASC').all();
         return sendJson(res, 200, { groups });
       }
 
@@ -655,11 +656,15 @@ export function createAppServer(options = {}) {
         const ticketParam = urlObj.searchParams.get('ticket') || '';
         if (ticketParam) {
           const ticketUser = consumeSseTicket(db, ticketParam);
-          if (!ticketUser) {
+          if (ticketUser) {
+            sseHub.registerClient(ticketUser.id, res);
+            return;
+          }
+          // Si EventSource reconecta reutilizando un ticket ya consumido, intentar respaldo por sesión HttpOnly
+          const fallbackToken = getTokenFromRequest(req).token;
+          if (!fallbackToken) {
             return sendJson(res, 401, { code: 'INVALID_SSE_TICKET', error: 'Ticket de eventos inválido o expirado.' });
           }
-          sseHub.registerClient(ticketUser.id, res);
-          return;
         }
         const auth = requireAuth(req, res);
         if (!auth) return;
@@ -714,7 +719,7 @@ export function createAppServer(options = {}) {
 
       if (method === 'GET' && pathname === '/api/auth/me') {
         const unreadMessages = getUnreadMessagesCount(db, auth.user.id);
-        return sendJson(res, 200, { user: auth.user, unreadMessages });
+        return sendJson(res, 200, { user: auth.user, unreadMessages, token: auth.token });
       }
 
       if (method === 'GET' && pathname === '/api/auth/sessions') {
@@ -1327,7 +1332,12 @@ export function createAppServer(options = {}) {
             `SELECT g.id, g.name, g.program,
                     COUNT(DISTINCT u.id) AS studentCount,
                     COUNT(t.id) AS totalTasks,
-                    SUM(CASE WHEN t.completed = 1 THEN 1 ELSE 0 END) AS completedTasks
+                    SUM(CASE WHEN t.completed = 1 THEN 1 ELSE 0 END) AS completedTasks,
+                    (SELECT COUNT(*) FROM assignments a WHERE a.group_id = g.id) AS classroomAssignmentsCount,
+                    (SELECT COUNT(*)
+                     FROM submissions sb
+                     JOIN assignments a ON a.id = sb.assignment_id
+                     WHERE a.group_id = g.id AND sb.status IN ('submitted', 'graded')) AS classroomSubmittedCount
              FROM groups g
              LEFT JOIN users u ON u.group_id = g.id AND u.role = 'student'
              LEFT JOIN tasks t ON t.user_id = u.id
@@ -1335,14 +1345,21 @@ export function createAppServer(options = {}) {
                SELECT 1 FROM subjects s WHERE s.group_id = g.id AND s.teacher_id = ?
              )
              GROUP BY g.id
-             ORDER BY g.name ASC`
+             ORDER BY g.id ASC`
           )
           .all(auth.user.id)
-          .map((g) => ({
-            ...g,
-            completedTasks: g.completedTasks || 0,
-            completionRate: g.totalTasks > 0 ? Math.round(((g.completedTasks || 0) / g.totalTasks) * 100) : 0
-          }));
+          .map((g) => {
+            const expectedClassSubs = (g.studentCount || 0) * (g.classroomAssignmentsCount || 0);
+            const totalCombined = (g.totalTasks || 0) + expectedClassSubs;
+            const doneCombined = (g.completedTasks || 0) + (g.classroomSubmittedCount || 0);
+            return {
+              ...g,
+              completedTasks: g.completedTasks || 0,
+              classroomAssignmentsCount: g.classroomAssignmentsCount || 0,
+              classroomSubmittedCount: g.classroomSubmittedCount || 0,
+              completionRate: totalCombined > 0 ? Math.round((doneCombined / totalCombined) * 100) : 0
+            };
+          });
         return sendJson(res, 200, { groups });
       }
 
@@ -1355,23 +1372,36 @@ export function createAppServer(options = {}) {
             error: 'Acceso restringido: solo puedes supervisar grupos donde impartes asignaturas.'
           });
         }
+        const groupAsgCount = db
+          .prepare('SELECT COUNT(*) AS cnt FROM assignments WHERE group_id = ?')
+          .get(groupId).cnt;
         const students = db
           .prepare(
             `SELECT u.id, u.name, u.email, u.streak_days AS streakDays, u.streak_points AS streakPoints,
                     COUNT(t.id) AS totalTasks,
-                    SUM(CASE WHEN t.completed = 1 THEN 1 ELSE 0 END) AS completedTasks
+                    SUM(CASE WHEN t.completed = 1 THEN 1 ELSE 0 END) AS completedTasks,
+                    (SELECT COUNT(*)
+                     FROM submissions sb
+                     JOIN assignments a ON a.id = sb.assignment_id
+                     WHERE sb.student_id = u.id AND a.group_id = ? AND sb.status IN ('submitted', 'graded')) AS classroomCompleted
              FROM users u
              LEFT JOIN tasks t ON t.user_id = u.id
              WHERE u.role = 'student' AND u.group_id = ?
              GROUP BY u.id
              ORDER BY u.name ASC`
           )
-          .all(groupId)
-          .map((s) => ({
-            ...s,
-            completedTasks: s.completedTasks || 0,
-            completionRate: s.totalTasks > 0 ? Math.round(((s.completedTasks || 0) / s.totalTasks) * 100) : 0
-          }));
+          .all(groupId, groupId)
+          .map((s) => {
+            const totalCombined = (s.totalTasks || 0) + groupAsgCount;
+            const doneCombined = (s.completedTasks || 0) + (s.classroomCompleted || 0);
+            return {
+              ...s,
+              completedTasks: s.completedTasks || 0,
+              classroomTotal: groupAsgCount,
+              classroomCompleted: s.classroomCompleted || 0,
+              completionRate: totalCombined > 0 ? Math.round((doneCombined / totalCombined) * 100) : 0
+            };
+          });
         return sendJson(res, 200, { students });
       }
 
@@ -1401,7 +1431,20 @@ export function createAppServer(options = {}) {
             'SELECT id, subject_name, subject_color, title, description, due_at, priority, completed, completed_at FROM tasks WHERE user_id = ? ORDER BY completed ASC, due_at ASC'
           )
           .all(studentId);
-        return sendJson(res, 200, { student, tasks, readOnly: true });
+        const classroomAssignments = db
+          .prepare(
+            `SELECT a.id, a.title, a.topic, a.due_at, a.max_score AS maxScore,
+                    s.name AS subject_name, s.color AS subject_color,
+                    COALESCE(sb.status, 'pending') AS status,
+                    sb.score, sb.submitted_at AS submittedAt
+             FROM assignments a
+             JOIN subjects s ON s.id = a.subject_id
+             LEFT JOIN submissions sb ON sb.assignment_id = a.id AND sb.student_id = ?
+             WHERE a.group_id = ?
+             ORDER BY a.id DESC`
+          )
+          .all(studentId, student.groupId);
+        return sendJson(res, 200, { student, tasks, classroomAssignments, readOnly: true });
       }
 
       if (method === 'GET' && pathname === '/api/teacher/subjects') {
@@ -1414,7 +1457,7 @@ export function createAppServer(options = {}) {
              FROM subjects s
              JOIN groups g ON g.id = s.group_id
              WHERE s.teacher_id = ?
-             ORDER BY g.name ASC, s.name ASC`
+             ORDER BY g.id ASC, s.id ASC`
           )
           .all(auth.user.id);
         return sendJson(res, 200, { subjects });

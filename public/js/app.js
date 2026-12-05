@@ -11,6 +11,7 @@ import { handleIncomingPrivateMessage, initChatHandlers, setChatUserId, updateUn
 import {
   initClassroomHandlers,
   refreshActiveClassroomViews,
+  setOnClassroomSubmissionChanged,
   switchStudentSection
 } from './classroom.js';
 import { iconSvg } from './icons.js';
@@ -158,7 +159,13 @@ function updateTopbarUser(user) {
   }
 }
 
+let sseReconnectTimer = null;
+
 async function connectSse() {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -174,8 +181,10 @@ async function connectSse() {
     // Respaldo transparente con sesión por cookie
   }
 
-  eventSource = new EventSource(sseUrl);
-  eventSource.addEventListener('private_message', (ev) => {
+  const es = new EventSource(sseUrl);
+  eventSource = es;
+
+  es.addEventListener('private_message', (ev) => {
     const payload = JSON.parse(ev.data);
     handleIncomingPrivateMessage(payload);
     showToast({
@@ -186,11 +195,11 @@ async function connectSse() {
       autoCloseMs: 7000
     });
   });
-  eventSource.addEventListener('unread_update', (ev) => {
+  es.addEventListener('unread_update', (ev) => {
     const payload = JSON.parse(ev.data);
     updateUnreadBadge(payload.unreadMessages);
   });
-  eventSource.addEventListener('classroom_update', (ev) => {
+  es.addEventListener('classroom_update', (ev) => {
     const payload = JSON.parse(ev.data);
     const toastIcon =
       payload.kind === 'submission_graded' || payload.kind === 'submission_returned'
@@ -207,6 +216,16 @@ async function connectSse() {
     });
     if (currentUser?.role) {
       refreshActiveClassroomViews(currentUser.role);
+      if (currentUser.role === 'student') {
+        loadStudentTasks();
+      }
+    }
+  });
+  es.addEventListener('error', () => {
+    if (es.readyState === EventSource.CLOSED && currentUser && eventSource === es) {
+      sseReconnectTimer = setTimeout(() => {
+        if (currentUser) connectSse();
+      }, 3000);
     }
   });
 }
@@ -215,6 +234,10 @@ function switchToAuthScreen(expiredMsg = '') {
   closeAllPopovers();
   document.querySelectorAll('.modal-backdrop:not(.hidden)').forEach((m) => closeModal(m));
   currentUser = null;
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -641,6 +664,11 @@ async function bootstrap() {
 
   setOnSessionExpired((msg) => switchToAuthScreen(msg));
   setStreakUserUpdateCallback((user) => updateTopbarUser(user));
+  setOnClassroomSubmissionChanged(() => {
+    if (currentUser?.role === 'student') {
+      loadStudentTasks();
+    }
+  });
 
   // Reemplazar <select> estáticos y enriquecer campos de contraseña
   enhanceAllSelects(document);
@@ -668,6 +696,9 @@ async function bootstrap() {
 
   try {
     const data = await apiFetch('/api/auth/me');
+    if (data.token && !getStoredToken()) {
+      setStoredToken(data.token);
+    }
     await enterAuthenticatedApp(data.user, { unreadMessages: data.unreadMessages, isFreshLogin: false });
     return;
   } catch {
